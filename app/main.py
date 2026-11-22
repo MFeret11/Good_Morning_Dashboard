@@ -93,6 +93,18 @@ def get_commute_return():
     )
 
 
+@app.get("/api/trip_home")
+def get_trip_home(
+    origin: str = Query(..., description="Station the rider is starting from"),
+    walk: Optional[int] = Query(None, ge=0, le=120, description="Minutes the rider needs to reach it"),
+):
+    """On-demand trip home from any station, for a rider who is out (Home
+    Assistant shows a button while someone is in Center City). The home
+    station stays in this service's settings, so the caller never needs it.
+    Not limited to the commute windows: it runs only when someone asks."""
+    return get_commute(origin, DEFAULT_HOME_STATION, preferred_transfer=DEFAULT_TRANSFER_STATION, walk_time=walk)
+
+
 @app.get("/api/alerts")
 def api_get_alerts():
     """Returns active SEPTA advisories and system alerts."""

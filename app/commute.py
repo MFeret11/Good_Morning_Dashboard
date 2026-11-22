@@ -582,10 +582,14 @@ def get_commute(
     target_time: str | None = None,
     preferred_transfer: str | None = None,
     keep_departed: bool = False,
+    walk_time: int | None = None,
 ) -> dict:
     """`keep_departed` is for a rider known to be out already: they are most
-    likely on the train that just left, so the trip stays with it."""
-    walk_time = WALK_TIMES.get(origin, DEFAULT_WALK_TIME_MINUTES)
+    likely on the train that just left, so the trip stays with it.
+    `walk_time` overrides WALK_TIMES, for a rider who isn't starting from
+    their usual spot (Home Assistant knows how far they are from the station)."""
+    if walk_time is None:
+        walk_time = WALK_TIMES.get(origin, DEFAULT_WALK_TIME_MINUTES)
     transfer_station = preferred_transfer or DEFAULT_TRANSFER_STATION
 
     raw_results, raw_stale = _fetch_trips(origin, destination)
