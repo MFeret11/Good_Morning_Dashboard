@@ -382,3 +382,11 @@ def test_without_a_fresh_fix_the_push_still_goes_out(day, monkeypatch):
     monkeypatch.setattr(ac.rider, "current", lambda: None)  # no GPS posted
     ac.run_afternoon_check()
     assert day.titles() == ["Commute looks good"]
+
+
+def test_no_pushes_on_a_holiday(day):
+    day.now = datetime(2026, 11, 26, 16, 0)  # Thanksgiving, a Thursday
+    ac.run_afternoon_check()
+    ac.run_follow_up_check()
+    ac.run_departure_check()
+    assert day.sent == []

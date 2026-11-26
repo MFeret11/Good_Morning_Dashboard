@@ -1,6 +1,7 @@
 """Regression tests for cases where the service gave confidently wrong
 answers: a late first leg reported as on time, a false 'missed connection',
 and upstream failures that looked like clean data."""
+from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 import requests
@@ -180,7 +181,9 @@ def test_alerts_unavailable_is_mentioned_in_push():
 
 @patch("app.afternoon_check.send_notification", return_value=True)
 @patch("app.afternoon_check.get_commute", side_effect=KeyError("orig_arrival_time"))
-def test_crash_still_sends_a_failure_push(mock_commute, mock_send):
+def test_crash_still_sends_a_failure_push(mock_commute, mock_send, monkeypatch):
+    import app.afternoon_check
+    monkeypatch.setattr(app.afternoon_check, "_now", lambda: datetime(2026, 1, 5, 16, 0))  # a Monday
     run_afternoon_check()
     title = mock_send.call_args.args[0]
     assert title == "Commute check failed"

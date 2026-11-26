@@ -8,6 +8,8 @@ from datetime import datetime
 
 from dotenv import load_dotenv
 
+from app.holidays import HOLIDAY_RULES, is_holiday
+
 load_dotenv()
 
 
@@ -107,8 +109,30 @@ COMMUTE_DAYS = _env_days("COMMUTE_DAYS", "mon,tue,wed,thu,fri")
 COMMUTE_DAYS_CRON = ",".join(_DAY_NAMES[d] for d in COMMUTE_DAYS)
 
 
+
+
+def _env_holidays(name: str, default: str) -> list[str]:
+    """'thanksgiving,christmas' -> those names, checked against
+    app/holidays.py. 'none' turns holidays off."""
+    raw = _env(name, default)
+    if raw.lower() == "none":
+        return []
+    names = [item.strip().lower() for item in raw.split(",") if item.strip()]
+    unknown = [n for n in names if n not in HOLIDAY_RULES]
+    if unknown:
+        raise ValueError(f"{name} has unknown holidays {unknown}; "
+                         f"choose from {', '.join(HOLIDAY_RULES)} (or 'none')")
+    return names
+
+
+# Holidays with no commute, even on a commute day. Names are listed in
+# app/holidays.py; a weekend holiday is taken on the Friday or Monday.
+HOLIDAYS = _env_holidays(
+    "HOLIDAYS", "new_years_day,memorial_day,independence_day,labor_day,thanksgiving,christmas")
+
+
 def is_commute_day(when: datetime) -> bool:
-    return when.weekday() in COMMUTE_DAYS
+    return when.weekday() in COMMUTE_DAYS and not is_holiday(when.date(), HOLIDAYS)
 
 
 # --- Active Commute Windows (24hr clock) ---

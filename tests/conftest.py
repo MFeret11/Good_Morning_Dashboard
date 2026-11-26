@@ -14,6 +14,7 @@ os.environ.update({
     "NOTIFY_TIME": "4:00PM",
     "DEPARTURE_PUSH_FROM": "2:00PM",
     "COMMUTE_DAYS": "mon,tue,wed,thu,fri",
+    "HOLIDAYS": "new_years_day,memorial_day,independence_day,labor_day,thanksgiving,christmas",
     "RELEVANT_LINES": "Lansdale/Doylestown,Paoli/Thorndale",
     "WEATHER_LAT": "39.9526",
     "WEATHER_LON": "-75.1652",

@@ -386,6 +386,10 @@ def run_afternoon_check():
     """The scheduled afternoon push. Never let a crash end in silence: no push
     reads as 'all good'."""
     now = _now()
+    if not is_commute_day(now):
+        # The cron runs on COMMUTE_DAYS; this catches the holidays.
+        print("[afternoon_check] Holiday; scheduled push skipped")
+        return
     if _heading_home_today(now):
         # Already on the way: the "Left work" push named the train they can
         # make, and the target-time train would be the wrong one.

@@ -4,7 +4,9 @@ A small FastAPI service that says when to leave for the train. It watches
 SEPTA Regional Rail for a morning and evening commute (including trips that
 need a transfer), adds the weather for the walk, and sends a push notification
 on commute-day afternoons with the recommended train home. Commute days
-default to Monday to Friday; set `COMMUTE_DAYS` for a hybrid schedule.
+default to Monday to Friday; set `COMMUTE_DAYS` for a hybrid schedule. Major
+holidays (Thanksgiving, Christmas and so on; `HOLIDAYS` picks which) count as
+days off.
 
 Built to be polled by Home Assistant for a wall-mounted dashboard.
 

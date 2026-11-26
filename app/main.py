@@ -238,6 +238,8 @@ def get_dashboard(
     commute_display["alerts_unavailable"] = bool(alerts.get("alerts_unavailable"))
     commute_display["rider_on_train"] = on_train
     commute_display["rider_home"] = bool(who and who["home"])
+    # Off on weekends and HOLIDAYS, so Home Assistant can hide the commute cards.
+    commute_display["commute_day"] = is_commute_day(datetime.now())
     commute_display["rider_heading_home"] = heading_home
     commute_display["rider_location_age_minutes"] = who["age_minutes"] if who and who["fresh"] else None
     weather_display = {k: v for k, v in weather.items() if k != "hourly_detail"}
