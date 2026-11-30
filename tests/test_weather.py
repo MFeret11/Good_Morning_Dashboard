@@ -1,3 +1,4 @@
+from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 import app.weather
@@ -50,6 +51,27 @@ def test_rain_still_suggests_umbrella():
     w = weather_for({7: 63}, temp=55)
     assert "umbrella" in w["attire_suggestion"].lower()
     assert w["needs_umbrella"] is True
+
+
+def test_morning_rain_stops_suggesting_umbrella_once_the_commute_is_over(monkeypatch):
+    # Rain before 7 AM, dry the rest of the day: the tip is for the commute
+    # still ahead, so by the afternoon it drops the umbrella.
+    monkeypatch.setattr(app.weather, "_now", lambda: datetime(2026, 1, 5, 15, 0))
+    w = weather_for({5: 63, 6: 63}, temp=55)
+    assert "umbrella" not in w["attire_suggestion"].lower()
+    assert w["needs_umbrella"] is False
+
+
+def test_morning_rain_still_counts_during_the_morning_commute(monkeypatch):
+    monkeypatch.setattr(app.weather, "_now", lambda: datetime(2026, 1, 5, 8, 0))
+    w = weather_for({5: 63, 6: 63}, temp=55)
+    assert "umbrella" in w["attire_suggestion"].lower()
+
+
+def test_evening_rain_still_counts_in_the_afternoon(monkeypatch):
+    monkeypatch.setattr(app.weather, "_now", lambda: datetime(2026, 1, 5, 15, 0))
+    w = weather_for({17: 63}, temp=55)
+    assert "umbrella" in w["attire_suggestion"].lower()
 
 
 def test_freezing_drizzle_has_a_condition_name():

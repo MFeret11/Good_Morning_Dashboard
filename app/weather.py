@@ -2,6 +2,7 @@
 import logging
 import time
 from collections import Counter
+from datetime import datetime
 import requests
 
 from app.config import (
@@ -21,6 +22,11 @@ WEATHER_CACHE_TTL_SECONDS = 3600  # on failure, serve a fetch up to this old, ma
 # is read as the matching kind of rain.
 FROZEN_MAX_TEMP_F = 40
 RAIN_INSTEAD = {71: 61, 73: 63, 75: 65, 77: 61, 85: 80, 86: 82, 56: 51, 57: 55, 66: 61, 67: 65}
+
+
+def _now() -> datetime:
+    """Wall-clock time; a separate function so tests can freeze it."""
+    return datetime.now()
 
 
 def _believable_code(code, temp_f):
@@ -128,7 +134,6 @@ def _summarize(data: dict, stale: bool) -> dict:
     max_temp = max(h["temp"] for h in day_window)
     min_temp = min(h["temp"] for h in day_window)
     max_precip_chance = max((h["precip_chance"] for h in day_window), default=0)
-    total_precip = sum(h["precip"] for h in day_window)
 
     code_counts = Counter(h["code"] for h in day_window)
     most_common_code = code_counts.most_common(1)[0][0]
@@ -155,12 +160,21 @@ def _summarize(data: dict, stale: bool) -> dict:
             f"{evening_severe['time'].split('T')[1]} during evening commute"
         )
 
-    commute_rain = any(h["precip"] > 0 or h["precip_chance"] >= 40 for h in morning_window + evening_window)
-    needs_umbrella = bool(morning_severe or evening_severe) or commute_rain or (total_precip > 0.05)
+    # The clothing tip is for getting ready to commute, so a commute that is
+    # over no longer counts: a wet morning shouldn't still say "umbrella" at
+    # 3 PM. After the evening commute it keeps showing the evening's tip.
+    hour = _now().hour
+    windows = ((morning_window, MORNING_END), (evening_window, AFTERNOON_END))
+    commute_hours = [h for window, end in windows if hour <= end for h in window] or evening_window
+    first_hour = commute_hours[0]["hour"] if commute_hours else 0
+    precip_ahead = sum(h["precip"] for h in day_window if h["hour"] >= first_hour)
+
+    commute_rain = any(h["precip"] > 0 or h["precip_chance"] >= 40 for h in commute_hours)
+    needs_umbrella = bool(_find_severe(commute_hours)) or commute_rain or (precip_ahead > 0.05)
 
     temp_spread = evening_temp - morning_temp
 
-    commute_codes = {h["code"] for h in morning_window + evening_window}
+    commute_codes = {h["code"] for h in commute_hours}
 
     if commute_codes & FREEZING_CODES:
         attire = "Freezing rain, icy footing: boots + warm coat 🧊"

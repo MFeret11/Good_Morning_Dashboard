@@ -59,4 +59,5 @@ def frozen_clock(monkeypatch):
     so train selection doesn't depend on when the tests run."""
     now = datetime(2026, 1, 5, 5, 0)
     monkeypatch.setattr(app.commute, "_now", lambda: now)
+    monkeypatch.setattr(app.weather, "_now", lambda: now)
     return now
