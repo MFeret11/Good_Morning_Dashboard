@@ -14,7 +14,7 @@ from app.config import (
 )
 from app.time_utils import (
     parse_time, parse_delay_minutes, format_time_no_leading_zero, anchor_to_today,
-    is_cancelled_delay, is_delay_unknown,
+    is_cancelled_delay, is_delay_unknown, DELAY_PLACEHOLDER_MINUTES,
 )
 
 log = logging.getLogger(__name__)
@@ -226,6 +226,8 @@ def _fetch_live_train_metadata(train_number: str) -> dict:
         late_minutes = max(0, int(match.get("late")))
     except (TypeError, ValueError):
         late_minutes = None  # no usable delay; callers must not read this as on time
+    if late_minutes is not None and late_minutes >= DELAY_PLACEHOLDER_MINUTES:
+        late_minutes = None  # SEPTA's "no delay known" placeholder
 
     return {
         "track": track,

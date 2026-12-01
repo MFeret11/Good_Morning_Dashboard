@@ -9,12 +9,20 @@ def parse_time(t: str) -> datetime:
     return datetime.strptime(t, "%I:%M%p")
 
 
+# SEPTA sends 999 minutes when it has no delay for a train (seen while a line
+# was suspended): a placeholder, not a delay. It is read as unknown.
+DELAY_PLACEHOLDER_MINUTES = 999
+
+
 def parse_delay_minutes(delay_str: str) -> int:
-    """Convert SEPTA's delay string into minutes. 'On time' -> 0, '5 mins' -> 5."""
+    """Convert SEPTA's delay string into minutes. 'On time' -> 0, '5 mins' -> 5.
+    Unreadable text and the 999 placeholder give 0; is_delay_unknown flags them."""
     if not delay_str or "on time" in delay_str.lower():
         return 0
     match = re.search(r"(\d+)", delay_str)
-    return int(match.group(1)) if match else 0
+    if not match or int(match.group(1)) >= DELAY_PLACEHOLDER_MINUTES:
+        return 0
+    return int(match.group(1))
 
 
 def is_cancelled_delay(delay_str: str) -> bool:
@@ -29,7 +37,8 @@ def is_delay_unknown(delay_str: str) -> bool:
     text = str(delay_str or "").strip().lower()
     if not text or "on time" in text or is_cancelled_delay(text):
         return False
-    return not re.search(r"\d", text)
+    match = re.search(r"(\d+)", text)
+    return match is None or int(match.group(1)) >= DELAY_PLACEHOLDER_MINUTES
 
 
 def format_time_no_leading_zero(dt: datetime) -> str:

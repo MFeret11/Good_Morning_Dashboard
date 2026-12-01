@@ -143,6 +143,23 @@ def test_unreadable_delay_text_is_flagged():
     assert is_delay_unknown("5 mins") is False
     assert is_delay_unknown("Cancelled") is False
     assert is_delay_unknown("Suspended") is False
+    assert is_delay_unknown("999 mins") is True  # SEPTA's placeholder, not a delay
+
+
+@patch("app.commute.requests.get")
+def test_placeholder_999_connection_delay_is_unknown_not_16_hours(mock_get):
+    # 2026-11-30: a line was suspended and SEPTA listed its trains as
+    # "999 mins" late, so the card said "Delayed 938 min, home by 9:38AM".
+    mock_get.side_effect = septa({
+        ("Ambler", "Glenside"): SEPTA_PICK,
+        ("Ambler", "Jefferson Station"): [leg("9254", "5:15PM", "5:35PM")],
+        ("Jefferson Station", "Glenside"): [leg("3560", "5:45PM", "6:20PM", "999 mins")],
+    })
+    commute = afternoon(None)
+    assert commute["connection_delay_minutes"] == 0
+    assert commute["connection_delay_unknown"] is True
+    assert commute["total_delay_minutes"] < 60
+    assert commute["delayed"] is True
 
 
 @patch("app.commute.requests.get")
