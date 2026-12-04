@@ -318,6 +318,25 @@ def test_leaving_work_after_the_scheduled_push_still_pushes(day):
     assert day.titles() == ["Commute looks good", "Left work: Commute looks good"]
 
 
+def test_a_push_ntfy_refuses_is_tried_again(day, monkeypatch):
+    replies = iter([False, True])
+    monkeypatch.setattr(ac, "send_notification", lambda t, m, **kw: day.sent.append((t, m)) or next(replies))
+    monkeypatch.setattr(ac.time, "sleep", lambda s: None)
+    ac.run_afternoon_check()
+    assert day.titles() == ["Commute looks good"] * 2
+
+
+def test_a_failed_left_work_push_does_not_cancel_the_scheduled_one(day, monkeypatch):
+    monkeypatch.setattr(ac.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ac, "send_notification", lambda t, m, **kw: False)
+    day.at("15:40")
+    ac.run_departure_check()        # ntfy down: nothing reached the phone
+    monkeypatch.setattr(ac, "send_notification", lambda t, m, **kw: day.sent.append((t, m)) or True)
+    day.at("16:00")
+    ac.run_afternoon_check()
+    assert day.titles() == ["Commute looks good"]
+
+
 def test_no_departure_push_before_the_afternoon_or_on_weekends(day):
     day.at("12:30")                 # out for lunch
     ac.run_departure_check()

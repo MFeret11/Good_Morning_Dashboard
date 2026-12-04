@@ -1,6 +1,7 @@
 """Builds and sends the afternoon commute notification, then keeps checking
 until the train leaves and pushes again only if things get worse."""
 import logging
+import time
 from datetime import datetime, timedelta
 
 from app.commute import get_commute, get_connection_update
@@ -62,6 +63,9 @@ _follow_up = {}
 # A second "left work" this soon after the last (the flag dropping out for a
 # moment) is the same departure.
 DEPARTURE_REPEAT_MINUTES = 20
+# A push ntfy doesn't accept is tried this many times in all, this far apart.
+SEND_ATTEMPTS = 3
+SEND_RETRY_SECONDS = 5
 
 
 def _now() -> datetime:
@@ -323,11 +327,18 @@ def build_afternoon_message(commute: dict, alerts: dict) -> tuple[str, str, str,
     return title, message, priority, tags
 
 
-def _send(title: str, message: str, priority: str, tags: list[str]) -> None:
-    if send_notification(title, message, priority=priority, tags=tags):
-        print(f"[afternoon_check] Notification sent: {title}")
-    else:
-        print(f"[afternoon_check] Notification FAILED to send: {title}")
+def _send(title: str, message: str, priority: str, tags: list[str]) -> bool:
+    """Sends a push, trying again a couple of times if ntfy doesn't take it
+    (a missing push reads as "all good"). Runs on the scheduler's worker
+    thread, so the waits between tries hold up nothing else. True if sent."""
+    for attempt in range(1, SEND_ATTEMPTS + 1):
+        if send_notification(title, message, priority=priority, tags=tags):
+            print(f"[afternoon_check] Notification sent: {title}")
+            return True
+        if attempt < SEND_ATTEMPTS:
+            time.sleep(SEND_RETRY_SECONDS)
+    print(f"[afternoon_check] Notification FAILED to send after {SEND_ATTEMPTS} tries: {title}")
+    return False
 
 
 def _window_end(now: datetime) -> datetime:
@@ -437,7 +448,11 @@ def run_departure_check():
         log.exception("Departure commute check crashed")
         title, message, priority, tags = CHECK_FAILED_MESSAGE
 
-    _send(f"Left work: {title}", message, priority, tags)
+    if not _send(f"Left work: {title}", message, priority, tags):
+        # Nothing reached the phone, so don't let it stand in for the
+        # scheduled push: that one still goes out if its time hasn't passed.
+        _follow_up.pop("heading_home", None)
+        return
     _remember(title, commute, now)
 
 

@@ -390,3 +390,21 @@ def test_the_first_post_after_leaving_work_sends_the_departure_push(monkeypatch)
     post(heading_home=True)         # still on the way: no second push
     post()                          # flag not sent: unchanged
     assert started == [app.main.run_departure_check]
+
+
+def test_fixes_posted_at_the_same_time_are_taken_one_at_a_time(monkeypatch):
+    import threading, time as _time
+    inside, overlapped = [0], []
+    def slow_nearest(fix, course=None):
+        inside[0] += 1
+        overlapped.append(inside[0] > 1)
+        _time.sleep(0.05)
+        inside[0] -= 1
+        return None
+    monkeypatch.setattr(rider, "_nearest_train", slow_nearest)
+    threads = [threading.Thread(target=rider.update_fix, args=(40.1 + i / 100, -75.2)) for i in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert overlapped == [False, False, False]

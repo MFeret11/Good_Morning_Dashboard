@@ -8,6 +8,7 @@ is flagged as riding something TrainView can't see (a train whose tracker is
 off). The fix is held in memory only and is never logged or returned by the
 API."""
 import math
+import threading
 import time
 
 from app.commute import _get_trainview_feed, distance_m as _distance_m, has_live_position
@@ -27,6 +28,9 @@ PAUSED_SPEED_MPS = 2          # slower than this is a station stop, or walking
 HEADING_HOME_MAX_AGE_SECONDS = 1800
 
 _state: dict = {"fix": None, "votes": [], "train": None, "untracked": False, "heading_home": None}
+# FastAPI runs each post on its own thread and Home Assistant can send two at
+# once, so fixes are taken one at a time: each builds on the one before it.
+_update_lock = threading.Lock()
 
 
 def reset() -> None:
@@ -66,12 +70,21 @@ def _nearest_train(fix: dict, course: float | None = None) -> str | None:
 
 def update_fix(lat: float, lon: float, accuracy: float | None = None,
                seen_at: float | None = None, zone: str | None = None,
-               heading_home: bool | None = None) -> None:
+               heading_home: bool | None = None) -> bool:
     """Stores a new fix and re-evaluates which train the rider is on.
     `seen_at` is when the phone reported it (epoch seconds); `zone` is Home
     Assistant's name for where the rider is ('home', 'not_home', a zone);
     `heading_home` is Home Assistant's "left work and not home yet" (None:
-    not sent, so unknown)."""
+    not sent, so unknown). Returns True when this fix is the one that says
+    the rider has just left work."""
+    with _update_lock:
+        was_heading_home = bool((current() or {}).get("heading_home"))
+        _apply_fix(lat, lon, accuracy, seen_at, zone, heading_home)
+        return not was_heading_home and bool((current() or {}).get("heading_home"))
+
+
+def _apply_fix(lat: float, lon: float, accuracy: float | None, seen_at: float | None,
+               zone: str | None, heading_home: bool | None) -> None:
     now = time.time()
     if heading_home is not None:
         _state["heading_home"] = now if heading_home else None

@@ -138,14 +138,13 @@ def post_location(fix: RiderFix):
     """Home Assistant posts the rider's GPS fix here. It is kept in memory
     only, to work out which train the rider is on; nothing echoes it back.
     The first post saying the rider has left work sends the "Left work" push."""
-    was_heading_home = bool((rider.current() or {}).get("heading_home"))
-    rider.update_fix(
+    just_left_work = rider.update_fix(
         fix.latitude, fix.longitude, fix.accuracy,
         seen_at=fix.last_seen.timestamp() if fix.last_seen else None,
         zone=fix.zone,
         heading_home=fix.heading_home,
     )
-    if not was_heading_home and (rider.current() or {}).get("heading_home"):
+    if just_left_work:
         run_soon(run_departure_check)
     return {"status": "ok"}
 
