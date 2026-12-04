@@ -1,9 +1,10 @@
 """Headless REST API microservice for SEPTA Regional Rail and Open-Meteo commute telemetry."""
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Optional
 from fastapi import FastAPI, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.config import (
     DEFAULT_HOME_STATION, DEFAULT_WORK_STATION, DEFAULT_TRANSFER_STATION,
@@ -125,9 +126,11 @@ def test_notification():
 
 
 class RiderFix(BaseModel):
-    latitude: float
-    longitude: float
-    accuracy: Optional[float] = None
+    # Range checks also turn away NaN and infinity: a bad post gets a 422
+    # instead of quietly spoiling the train matching.
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    accuracy: Optional[float] = Field(default=None, ge=0)
     last_seen: Optional[datetime] = None   # when the phone reported this position
     zone: Optional[str] = None             # Home Assistant state: 'home', 'not_home' or a zone name
     heading_home: Optional[bool] = None    # Home Assistant: left work, not home yet
@@ -140,7 +143,8 @@ def post_location(fix: RiderFix):
     The first post saying the rider has left work sends the "Left work" push."""
     just_left_work = rider.update_fix(
         fix.latitude, fix.longitude, fix.accuracy,
-        seen_at=fix.last_seen.timestamp() if fix.last_seen else None,
+        # A phone clock ahead of ours would keep the fix "fresh" for too long.
+        seen_at=min(fix.last_seen.timestamp(), time.time()) if fix.last_seen else None,
         zone=fix.zone,
         heading_home=fix.heading_home,
     )

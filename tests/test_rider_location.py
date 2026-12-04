@@ -1,8 +1,11 @@
 """GPS fixes from Home Assistant: working out which train the rider is on, and
 planning the afternoon trip around that train. Coordinates are made up."""
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
+
+import pydantic
+import pytest
 
 import app.commute
 import app.main
@@ -408,3 +411,22 @@ def test_fixes_posted_at_the_same_time_are_taken_one_at_a_time(monkeypatch):
     for t in threads:
         t.join()
     assert overlapped == [False, False, False]
+
+
+@pytest.mark.parametrize("body", [
+    {"latitude": 91, "longitude": -75.2},
+    {"latitude": 40.1, "longitude": -181},
+    {"latitude": "nan", "longitude": -75.2},
+    {"latitude": 40.1, "longitude": -75.2, "accuracy": -5},
+])
+def test_impossible_positions_are_turned_away(body):
+    with pytest.raises(pydantic.ValidationError):
+        app.main.RiderFix.model_validate(body)
+
+
+def test_a_fix_stamped_in_the_future_counts_as_now(monkeypatch):
+    monkeypatch.setattr(app.main, "run_soon", lambda f: None)
+    future = datetime.now(timezone.utc) + timedelta(hours=2)
+    app.main.post_location(app.main.RiderFix.model_validate(
+        {"latitude": 40.1, "longitude": -75.2, "zone": "not_home", "last_seen": future.isoformat()}))
+    assert rider._state["fix"]["seen_at"] <= time.time()
