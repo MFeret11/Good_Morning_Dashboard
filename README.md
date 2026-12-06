@@ -40,7 +40,7 @@ Built to be polled by Home Assistant for a wall-mounted dashboard.
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /` | Health check |
+| `GET /` | Health check: 503 when the afternoon push is no longer scheduled |
 | `GET /api/dashboard` | Combined commute, weather and alerts payload |
 | `GET /api/commute_morning` | Home to work |
 | `GET /api/commute_return` | Work to home |
@@ -48,7 +48,7 @@ Built to be polled by Home Assistant for a wall-mounted dashboard.
 | `GET /api/trip_home?origin=...&walk=...` | From any station to home, on demand (`walk`: minutes to reach it, optional) |
 | `GET /api/alerts` | Filtered SEPTA alerts |
 | `GET /api/weather` | Commute weather |
-| `POST /api/test_notification` | Run the afternoon check now |
+| `POST /api/test_notification` | Queue the afternoon check now |
 
 ## Running it
 

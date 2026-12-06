@@ -3,6 +3,7 @@ transfer trips, the next three options, live tracks, delay-aware connections,
 a fallback cache and stall detection."""
 import logging
 import math
+import threading
 import time
 from datetime import datetime, timedelta
 import requests
@@ -20,6 +21,11 @@ from app.time_utils import (
 log = logging.getLogger(__name__)
 
 # In-Memory Caches
+# Home Assistant's polls, location posts and the scheduler's worker run on
+# separate threads and share the dicts below. Loops over them (pruning old
+# entries) can fail with "dictionary changed size during iteration" if
+# another thread adds an entry mid-loop, so every change and loop holds this.
+_cache_lock = threading.Lock()
 _TRIP_RECENT: dict = {}  # (origin, destination) -> (trips, fetched_at), for skipping repeat calls
 _TRIP_CACHE = {}          # (origin, destination) -> (data, timestamp)
 _TRAIN_POSITIONS = {}     # train_no -> {"stop": str, "lat": float, "lon": float, "first_seen_at": float}
@@ -47,10 +53,31 @@ STALL_MAX_MOVE_M = 400
 # when polled early in the afternoon.
 TRIP_RESULT_COUNT = 12
 
+# Times every NextToArrive row needs before a trip can be built from it. A
+# row that names a connecting train (term_train) needs that train's times too.
+REQUIRED_ROW_TIMES = ("orig_departure_time", "orig_arrival_time")
+CONNECTION_ROW_TIMES = ("term_depart_time", "term_arrival_time")
+
 
 def _now() -> datetime:
     """Wall-clock time; a separate function so tests can freeze it."""
     return datetime.now()
+
+
+def _usable_row(row) -> bool:
+    """False for a row trip planning would crash on (a missing or unreadable
+    time), so one bad row can't take down the whole dashboard."""
+    if not isinstance(row, dict):
+        return False
+    fields = REQUIRED_ROW_TIMES
+    if row.get("term_train") or any(f in row for f in CONNECTION_ROW_TIMES):
+        fields += CONNECTION_ROW_TIMES
+    try:
+        for field in fields:
+            parse_time(row[field])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return True
 
 
 def _fetch_trips(origin: str, destination: str) -> tuple[list | None, bool]:
@@ -71,6 +98,13 @@ def _fetch_trips(origin: str, destination: str) -> tuple[list | None, bool]:
         data = response.json()
         if not isinstance(data, list):
             raise ValueError(f"unexpected payload type {type(data).__name__}")
+        usable = [row for row in data if _usable_row(row)]
+        if data and not usable:
+            raise ValueError(f"none of the {len(data)} rows is readable")
+        if len(usable) < len(data):
+            log.warning("SEPTA NextToArrive %s -> %s: skipped %d unreadable row(s)",
+                        origin, destination, len(data) - len(usable))
+        data = usable
     except (requests.RequestException, ValueError) as e:
         log.warning("SEPTA NextToArrive %s -> %s failed: %s", origin, destination, e)
         cached = _TRIP_CACHE.get(cache_key)
@@ -78,21 +112,22 @@ def _fetch_trips(origin: str, destination: str) -> tuple[list | None, bool]:
             return cached[0], True
         return None, False
 
-    _TRIP_RECENT[cache_key] = (data, now)  # any answer, empty included, for reuse within TRIP_FRESH_SECONDS
-    seen = _SEEN_ROWS.setdefault(cache_key, {})
-    for row in data:
-        if row.get("orig_train"):
-            seen[row["orig_train"]] = (row, now)
-    for train in [t for t, (_, ts) in seen.items() if now - ts > SEEN_ROW_TTL_SECONDS]:
-        del seen[train]
-    for key in [k for k, (_, ts) in _TRIP_RECENT.items() if now - ts > TRIP_FRESH_SECONDS]:
-        del _TRIP_RECENT[key]
-    if data:
-        _TRIP_CACHE[cache_key] = (data, now)
-        # /api/commute accepts any station pair, so drop expired entries to
-        # keep the cache from growing without bound.
-        for key in [k for k, (_, ts) in _TRIP_CACHE.items() if now - ts > CACHE_TTL_SECONDS]:
-            del _TRIP_CACHE[key]
+    with _cache_lock:
+        _TRIP_RECENT[cache_key] = (data, now)  # any answer, empty included, for reuse within TRIP_FRESH_SECONDS
+        seen = _SEEN_ROWS.setdefault(cache_key, {})
+        for row in data:
+            if row.get("orig_train"):
+                seen[row["orig_train"]] = (row, now)
+        for train in [t for t, (_, ts) in seen.items() if now - ts > SEEN_ROW_TTL_SECONDS]:
+            del seen[train]
+        for key in [k for k, (_, ts) in _TRIP_RECENT.items() if now - ts > TRIP_FRESH_SECONDS]:
+            del _TRIP_RECENT[key]
+        if data:
+            _TRIP_CACHE[cache_key] = (data, now)
+            # /api/commute accepts any station pair, so drop expired entries to
+            # keep the cache from growing without bound.
+            for key in [k for k, (_, ts) in _TRIP_CACHE.items() if now - ts > CACHE_TTL_SECONDS]:
+                del _TRIP_CACHE[key]
     return data, False
 
 
@@ -168,7 +203,8 @@ def has_live_position(train: dict) -> bool:
 def untracked_listed_trains() -> list[str]:
     """Trains listed for the rider's commute today that TrainView currently
     shows without a GPS position."""
-    listed = {train for rows in _SEEN_ROWS.values() for train in rows}
+    with _cache_lock:
+        listed = {train for rows in _SEEN_ROWS.values() for train in rows}
     return sorted(
         str(t.get("trainno")) for t in _get_trainview_feed()
         if str(t.get("trainno")) in listed and not has_live_position(t)
@@ -187,40 +223,41 @@ def _fetch_live_train_metadata(train_number: str) -> dict:
     if not match:
         return {}
 
-    for stale_train in [k for k, v in _TRAIN_POSITIONS.items() if now - v["first_seen_at"] > 3600]:
-        del _TRAIN_POSITIONS[stale_train]
+    with _cache_lock:  # _TRAIN_POSITIONS is shared across threads
+        for stale_train in [k for k, v in _TRAIN_POSITIONS.items() if now - v["first_seen_at"] > 3600]:
+            del _TRAIN_POSITIONS[stale_train]
 
-    current_stop = match.get("currentstop", "Unknown")
-    lat = match.get("lat")
-    lon = match.get("lon")
-    track = match.get("track", "TBD")
-    located = has_live_position(match)
+        current_stop = match.get("currentstop", "Unknown")
+        lat = match.get("lat")
+        lon = match.get("lon")
+        track = match.get("track", "TBD")
+        located = has_live_position(match)
 
-    is_stalled = False
-    stall_minutes = 0
+        is_stalled = False
+        stall_minutes = 0
 
-    if not located or _at_first_station(match):
-        # No position to judge by: "still at the first stop" is all TrainView
-        # ever says about a train it can't see, so it is not evidence of a stall.
-        # A located train at its first station is waiting to start its run; if
-        # it is held there, the delay estimate says so, not the stall check.
-        _TRAIN_POSITIONS.pop(train_number, None)
-    elif train_number in _TRAIN_POSITIONS:
-        prev = _TRAIN_POSITIONS[train_number]
-        time_since_first_seen = now - prev["first_seen_at"]
+        if not located or _at_first_station(match):
+            # No position to judge by: "still at the first stop" is all TrainView
+            # ever says about a train it can't see, so it is not evidence of a stall.
+            # A located train at its first station is waiting to start its run; if
+            # it is held there, the delay estimate says so, not the stall check.
+            _TRAIN_POSITIONS.pop(train_number, None)
+        elif train_number in _TRAIN_POSITIONS:
+            prev = _TRAIN_POSITIONS[train_number]
+            time_since_first_seen = now - prev["first_seen_at"]
 
-        # Reset if stale (e.g. from yesterday or > 1 hour ago)
-        if time_since_first_seen > 3600:
-            _TRAIN_POSITIONS[train_number] = {"stop": current_stop, "lat": lat, "lon": lon, "first_seen_at": now}
-        elif (prev["stop"] == current_stop and current_stop != "Unknown"
-              and _moved_m(prev, lat, lon) <= STALL_MAX_MOVE_M):
-            if time_since_first_seen >= STALL_THRESHOLD_SECONDS:
-                is_stalled = True
-                stall_minutes = round(time_since_first_seen / 60)
+            # Reset if stale (e.g. from yesterday or > 1 hour ago)
+            if time_since_first_seen > 3600:
+                _TRAIN_POSITIONS[train_number] = {"stop": current_stop, "lat": lat, "lon": lon, "first_seen_at": now}
+            elif (prev["stop"] == current_stop and current_stop != "Unknown"
+                  and _moved_m(prev, lat, lon) <= STALL_MAX_MOVE_M):
+                if time_since_first_seen >= STALL_THRESHOLD_SECONDS:
+                    is_stalled = True
+                    stall_minutes = round(time_since_first_seen / 60)
+            else:
+                _TRAIN_POSITIONS[train_number] = {"stop": current_stop, "lat": lat, "lon": lon, "first_seen_at": now}
         else:
             _TRAIN_POSITIONS[train_number] = {"stop": current_stop, "lat": lat, "lon": lon, "first_seen_at": now}
-    else:
-        _TRAIN_POSITIONS[train_number] = {"stop": current_stop, "lat": lat, "lon": lon, "first_seen_at": now}
 
     try:
         late_minutes = max(0, int(match.get("late")))

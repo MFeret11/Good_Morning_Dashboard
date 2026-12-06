@@ -10,7 +10,7 @@ python -m pytest -q                                   # full suite (CI runs this
 python -m pytest tests/test_commute_regressions.py    # one file
 python -m pytest -k missed_connection                 # tests matching a name
 uvicorn app.main:app --port 8000                      # run locally (also starts the scheduler)
-curl -X POST localhost:8000/api/test_notification     # fire the afternoon push now
+curl -X POST localhost:8000/api/test_notification     # queue the afternoon push now
 ```
 
 CI (`.github/workflows/ci.yml`) runs pytest plus a gitleaks scan over the full history.
@@ -38,11 +38,14 @@ TrainView positions add stall detection and a live delay (`_fetch_live_train_met
 **SEPTA API quirks**
 - NextToArrive's result count parameter is `req3`; `top` is ignored (default is 4 trains). We request `TRIP_RESULT_COUNT`.
 - Error responses can be a dict instead of a list; `_fetch_trips` treats non-list payloads as failures.
+- A row with a missing or unreadable time is skipped in `_fetch_trips` (`_usable_row`), so one bad row can't crash planning; if no row is readable, the answer counts as a failure and the last good one is served.
 - Delay text is free-form: "On time", "5 min", "Cancelled", "Suspended", or something unparseable. Use `time_utils.is_cancelled_delay` / `is_delay_unknown`, and never treat unknown text as on time.
 
 **SEPTA call volume.** Home Assistant polls `/api/dashboard` every 30 s around the clock. `_fetch_trips` reuses any answer (empty included) younger than `TRIP_FRESH_SECONDS` (60 s) from `_TRIP_RECENT`, and TrainView is reused for `TRAINVIEW_TTL_SECONDS` (60 s), so a commute window costs about 4 SEPTA calls a minute. `get_dashboard` looks up trains only in `DASHBOARD_MORNING_*` / `DASHBOARD_AFTERNOON_*` (6-8 AM, 2-6 PM: the kitchen card shows 6-8 AM and 4-6 PM), narrower than `MORNING_*` / `AFTERNOON_*`, which still set the weather windows and let follow-up pushes run until 7 PM; outside those hours it makes no SEPTA calls at all (`no_alerts()` instead of `get_alerts()`). Tests run with `TRIP_FRESH_SECONDS = 0` (conftest) because many swap SEPTA's answer between two lookups; `tests/test_api_usage.py` covers the reuse.
 
 **Failing soft.** Every upstream (trips, TrainView, alerts, weather) has a module-level in-memory cache with a TTL. On failure the last good value is served and flagged (`data_stale`, `alerts_stale`, `alerts_unavailable`, `weather_stale`). `afternoon_check._data_quality_notes` appends those caveats to the push, and `run_afternoon_check` sends `CHECK_FAILED_MESSAGE` on any crash, because a missing push reads as "all good". `_send` tries a push ntfy refuses `SEND_ATTEMPTS` times; a "Left work" push that never gets through doesn't cancel the scheduled push. `rider.update_fix` takes fixes one at a time under a lock (FastAPI runs posts on separate threads) and returns whether that fix is the one that turned `heading_home` on.
+
+**Threads and health.** Home Assistant's polls, location posts and the scheduler's worker share the module caches in `commute.py`; every change to them and every loop over them holds `_cache_lock`. `GET /` (the Docker healthcheck) answers 503 when the afternoon job is no longer scheduled (`scheduler.health`). `POST /api/test_notification` queues the push with `run_soon` rather than running it on the request thread. Logging is set up once in `main.py`; APScheduler is held to warnings to keep disk writes down.
 
 **Push message priority (`afternoon_check._build_core_message`)**: critical alert > cancelled > planned connection cancelled (rider rerouted onto a later one) > stalled > unclear delay text > missed connection > tight connection > connecting train delayed > overall delay > minor delay / looks good. `main.get_dashboard` computes `overall_status` with a similar order for the dashboard.
 

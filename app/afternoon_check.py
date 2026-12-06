@@ -333,11 +333,11 @@ def _send(title: str, message: str, priority: str, tags: list[str]) -> bool:
     thread, so the waits between tries hold up nothing else. True if sent."""
     for attempt in range(1, SEND_ATTEMPTS + 1):
         if send_notification(title, message, priority=priority, tags=tags):
-            print(f"[afternoon_check] Notification sent: {title}")
+            log.info("Notification sent: %s", title)
             return True
         if attempt < SEND_ATTEMPTS:
             time.sleep(SEND_RETRY_SECONDS)
-    print(f"[afternoon_check] Notification FAILED to send after {SEND_ATTEMPTS} tries: {title}")
+    log.error("Notification FAILED to send after %d tries: %s", SEND_ATTEMPTS, title)
     return False
 
 
@@ -399,15 +399,15 @@ def run_afternoon_check():
     now = _now()
     if not is_commute_day(now):
         # The cron runs on COMMUTE_DAYS; this catches the holidays.
-        print("[afternoon_check] Holiday; scheduled push skipped")
+        log.info("Holiday; scheduled push skipped")
         return
     if _heading_home_today(now):
         # Already on the way: the "Left work" push named the train they can
         # make, and the target-time train would be the wrong one.
-        print("[afternoon_check] Rider already left work; scheduled push skipped")
+        log.info("Rider already left work; scheduled push skipped")
         return
     if _rider_is_home():
-        print("[afternoon_check] Rider is home already; scheduled push skipped")
+        log.info("Rider is home already; scheduled push skipped")
         return
     commute = None
     try:

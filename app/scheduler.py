@@ -1,5 +1,7 @@
 """Sets up the background scheduler that triggers the afternoon commute
 notification automatically, without needing an external cron job."""
+import logging
+
 from apscheduler.executors.pool import ThreadPoolExecutor
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -9,7 +11,10 @@ from app.config import (
 )
 from app.afternoon_check import run_afternoon_check, run_follow_up_check
 
+log = logging.getLogger(__name__)
+
 FOLLOW_UP_EVERY_MINUTES = 5
+AFTERNOON_JOB_ID = "afternoon_commute_check"
 
 # One worker thread, so the afternoon push and a follow-up never run at the
 # same time and race on the follow-up state.
@@ -20,7 +25,7 @@ def start_scheduler():
     scheduler.add_job(
         run_afternoon_check,
         trigger=CronTrigger(day_of_week=COMMUTE_DAYS_CRON, hour=NOTIFY_HOUR, minute=NOTIFY_MINUTE),
-        id="afternoon_commute_check",
+        id=AFTERNOON_JOB_ID,
         replace_existing=True,
         # APScheduler's default grace is 1 second: a run that starts any later
         # (busy Pi, slow wake) is silently skipped, and no push reads as
@@ -44,12 +49,28 @@ def start_scheduler():
         coalesce=True,
     )
     scheduler.start()
-    print(f"[scheduler] Afternoon check scheduled for {NOTIFY_HOUR:02d}:{NOTIFY_MINUTE:02d} on {COMMUTE_DAYS_CRON}, "
-          f"follow-ups every {FOLLOW_UP_EVERY_MINUTES} min until the train leaves")
+    log.info("Afternoon check scheduled for %02d:%02d on %s, follow-ups every %d min until the train leaves",
+             NOTIFY_HOUR, NOTIFY_MINUTE, COMMUTE_DAYS_CRON, FOLLOW_UP_EVERY_MINUTES)
 
 
-def run_soon(func) -> None:
+def run_soon(func) -> bool:
     """Runs `func` once, now, on the scheduler's single worker thread, so it
-    never races the scheduled checks on the follow-up state."""
-    if scheduler.running:
-        scheduler.add_job(func, id=f"soon_{func.__name__}", replace_existing=True)
+    never races the scheduled checks on the follow-up state. False if the
+    scheduler isn't running, so nothing was queued."""
+    if not scheduler.running:
+        return False
+    scheduler.add_job(func, id=f"soon_{func.__name__}", replace_existing=True)
+    return True
+
+
+def health() -> dict:
+    """Whether the afternoon push is still going to happen. The web server can
+    answer requests while the scheduler is stopped, and no push reads as
+    "all good", so the healthcheck asks this rather than just "is it up"."""
+    job = scheduler.get_job(AFTERNOON_JOB_ID) if scheduler.running else None
+    next_run = job.next_run_time if job else None
+    return {
+        "healthy": next_run is not None,
+        "scheduler_running": scheduler.running,
+        "next_afternoon_check": next_run.isoformat() if next_run else None,
+    }

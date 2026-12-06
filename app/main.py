@@ -1,9 +1,10 @@
 """Headless REST API microservice for SEPTA Regional Rail and Open-Meteo commute telemetry."""
+import logging
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Optional
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from app.config import (
@@ -16,8 +17,15 @@ from app import rider
 from app.commute import get_commute, get_trip_for_boarded_train, untracked_listed_trains
 from app.alerts import get_alerts, alert_summary, no_alerts
 from app.weather import get_weather
-from app.scheduler import start_scheduler, run_soon
+from app.scheduler import start_scheduler, run_soon, health as scheduler_health
+from app.time_utils import parse_time
 from app.afternoon_check import run_afternoon_check, run_departure_check
+
+# One log format for the app's own modules (uvicorn keeps its own handlers).
+# APScheduler logs every job run at INFO; on an SSD-booted Pi that is just
+# writes, so only its warnings come through.
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+logging.getLogger("apscheduler").setLevel(logging.WARNING)
 
 
 # --- LIFESPAN CONTEXT MANAGER (FastAPI Startup / Shutdown) ---
@@ -57,12 +65,29 @@ def get_active_window(heading_home: bool = False) -> str | None:
 # ENDPOINTS
 # ------------------------------------------------------------------------------
 
+def _check_target_time(target_time: str | None) -> None:
+    """A caller's typo is a 400, not a crash deep in trip planning."""
+    if target_time is None:
+        return
+    try:
+        parse_time(target_time)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="target_time must look like '5:15PM'")
+
+
 @app.get("/")
-def read_root():
+def read_root(response: Response):
+    """Healthcheck (the Dockerfile's HEALTHCHECK calls it). Answers 503 when
+    the afternoon push is no longer scheduled, since the web side alone
+    being up says nothing about whether pushes will arrive."""
+    health = scheduler_health()
+    if not health["healthy"]:
+        response.status_code = 503
     return {
-        "status": "ok",
+        "status": "ok" if health["healthy"] else "scheduler_down",
         "service": "Commute Telemetry Microservice",
         "active_window": get_active_window(),
+        **health,
     }
 
 
@@ -74,6 +99,7 @@ def api_get_commute(
     transfer: Optional[str] = Query(DEFAULT_TRANSFER_STATION, description="Preferred transfer station"),
 ):
     """Dynamic universal commute endpoint for any origin/destination pair."""
+    _check_target_time(target_time)
     return get_commute(origin, destination, target_time=target_time, preferred_transfer=transfer)
 
 
@@ -119,10 +145,14 @@ def api_get_weather():
 
 
 @app.post("/api/test_notification")
-def test_notification():
-    """Manually triggers the afternoon commute push notification dispatch."""
-    run_afternoon_check()
-    return {"status": "triggered"}
+def test_notification(response: Response):
+    """Sends the afternoon push now. It is queued on the scheduler's worker
+    like the real one, so it never runs alongside a follow-up check, and it
+    counts as that day's afternoon push for the follow-ups."""
+    if not run_soon(run_afternoon_check):
+        response.status_code = 503
+        return {"status": "scheduler_down"}
+    return {"status": "queued"}
 
 
 class RiderFix(BaseModel):
@@ -160,6 +190,7 @@ def get_dashboard(
     target_time: Optional[str] = None,
 ):
     """Master telemetry aggregator for Home Assistant polling."""
+    _check_target_time(target_time)
     who = rider.current() if not (origin and destination) else None
     heading_home = bool(who and who["heading_home"])
     window = get_active_window(heading_home)
