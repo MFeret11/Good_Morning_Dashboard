@@ -42,13 +42,13 @@ SEVERITY = {
     "Late but still connecting": 0,  # first train late, arrival unchanged
     "Minor delay today": 1,
     "Running behind today": 2,
-    "Connecting Train Delayed": 2,
+    "Connecting train delayed": 2,
     "Tight connection today": 3,
     "Train status unclear": 3,
-    "Missed Connection Alert": 4,
-    "Train Stalled on Track": 4,
+    "Missed connection": 4,
+    "Train stalled": 4,
     "Connection cancelled": 5,
-    "TRAIN CANCELLED": 5,
+    "Train cancelled": 5,
     "SEPTA service alert": 6,
 }
 SERIOUS_SEVERITY = 4  # stalled, missed connection and worse
@@ -190,7 +190,7 @@ def _cancelled_push(commute: dict, alerts: dict):
     backup = commute.get("backup_train_departure")
     next_step = (f"The next train from your station leaves at {backup}." if backup
                  else "Check SEPTA for the next train.")
-    return ("TRAIN CANCELLED", f"{what} {next_step}", "urgent", ["x"])
+    return ("Train cancelled", f"{what} {next_step}", "urgent", ["x"])
 
 
 def _planned_connection_cancelled_push(commute: dict, alerts: dict):
@@ -220,7 +220,7 @@ def _stalled_push(commute: dict, alerts: dict):
     else:
         return None
     return (
-        "Train Stalled on Track",
+        "Train stalled",
         f"Train {train} has been stopped at {stop} for ~{minutes} min. "
         f"Expect heavier delays than reported by SEPTA.",
         "high",
@@ -250,7 +250,7 @@ def _missed_connection_push(commute: dict, alerts: dict):
     if not commute.get("missed_connection"):
         return None
     return (
-        "Missed Connection Alert",
+        "Missed connection",
         f"Train {commute.get('origin_train')} reaches {commute.get('connection_station')} too late "
         f"for the planned connection. Next connection is train {commute.get('connection_train')} at "
         f"{commute.get('connection_actual_departure_time')}, arriving {commute.get('actual_arrival_time')} "
@@ -294,7 +294,7 @@ def _connection_delayed_push(commute: dict, alerts: dict):
     if commute.get("connection_delay_minutes", 0) < SIGNIFICANT_DELAY_MINUTES:
         return None
     return (
-        "Connecting Train Delayed",
+        "Connecting train delayed",
         f"Train {commute.get('connection_train')}{_connection_track(commute)} at "
         f"{commute.get('connection_station')} is running "
         f"{commute.get('connection_delay_minutes')} min late. Expected arrival: {commute.get('actual_arrival_time')}. "

@@ -87,7 +87,7 @@ def test_cancellation_after_the_push_is_sent(day):
     ac.run_follow_up_check()
     day.at("16:55")
     ac.run_follow_up_check()  # same news, not repeated
-    assert day.titles() == ["Commute looks good", "Update: TRAIN CANCELLED"]
+    assert day.titles() == ["Commute looks good", "Update: Train cancelled"]
     assert "5:45PM" in day.sent[1][1]
 
 
@@ -168,7 +168,7 @@ def test_cancellation_after_a_service_alert_push_is_still_sent(day):
     ac.run_afternoon_check()
     day.at("16:40", (commute(is_cancelled=True), NO_ALERTS))
     ac.run_follow_up_check()
-    assert day.titles() == ["SEPTA service alert", "Update: TRAIN CANCELLED"]
+    assert day.titles() == ["SEPTA service alert", "Update: Train cancelled"]
 
 
 def test_alert_text_is_plain_in_the_push(day):
@@ -233,7 +233,7 @@ def test_cancelled_connection_is_pushed_while_on_the_first_train(day):
     day.at("17:20")  # the 5:15 has left
     day.ride = commute(connection_cancelled=True, backup_train_departure="5:30PM")
     ac.run_follow_up_check()
-    assert day.titles() == ["Commute looks good", "Update: TRAIN CANCELLED"]
+    assert day.titles() == ["Commute looks good", "Update: Train cancelled"]
     assert day.rides[0][0]["origin_train"] == "1001"
 
 
@@ -244,7 +244,7 @@ def test_missed_connection_is_pushed_while_on_the_first_train(day):
                        connection_actual_departure_time="6:15PM", actual_arrival_time="6:50PM",
                        total_delay_minutes=30, delayed=True)
     ac.run_follow_up_check()
-    assert day.titles() == ["Commute looks good", "Update: Missed Connection Alert"]
+    assert day.titles() == ["Commute looks good", "Update: Missed connection"]
     assert "2004" in day.sent[1][1]
 
 
@@ -254,7 +254,7 @@ def test_switches_to_the_connection_when_septa_lists_the_next_train(day):
     day.at("17:10", (commute(origin_train="1003"), NO_ALERTS))  # the 5:15 left early
     ac.run_follow_up_check()
     assert len(day.rides) == 1  # checked the connection right away
-    assert day.titles()[-1] == "Update: TRAIN CANCELLED"
+    assert day.titles()[-1] == "Update: Train cancelled"
 
 
 def test_connection_follow_ups_stop_once_the_connection_leaves(day):
@@ -369,7 +369,7 @@ def test_follow_ups_run_into_the_evening_after_a_late_departure(day):
     ac.run_departure_check()
     day.at("19:35", (commute(**late, is_cancelled=True, backup_train_departure="8:20PM"), NO_ALERTS))
     ac.run_follow_up_check()
-    assert day.titles() == ["Left work: Commute looks good", "Update: TRAIN CANCELLED"]
+    assert day.titles() == ["Left work: Commute looks good", "Update: Train cancelled"]
 
 
 def test_after_leaving_work_the_trip_is_the_next_reachable_train(monkeypatch):

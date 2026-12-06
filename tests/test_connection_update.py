@@ -72,7 +72,7 @@ def test_live_delay_that_misses_the_connection():
     assert update["connection_train"] == "3564"
     assert update["total_delay_minutes"] == 30
     title, _, _, _ = build_afternoon_message(update, NO_ALERTS)
-    assert title == "Missed Connection Alert"
+    assert title == "Missed connection"
 
 
 def test_cancelled_connection_while_on_board():

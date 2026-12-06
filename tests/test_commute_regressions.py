@@ -316,7 +316,7 @@ def test_cancelled_train_backup_is_the_next_train_from_the_riders_station(mock_g
     assert commute["is_cancelled"] is True
     assert commute["backup_train_departure"] == "5:45PM"
     title, message, _, _ = build_afternoon_message(commute, NO_ALERTS)
-    assert title == "TRAIN CANCELLED"
+    assert title == "Train cancelled"
     assert "5:45PM" in message and "4:40PM" not in message
     assert commute["itineraries"][0]["status"] == "cancelled"
 
