@@ -158,122 +158,171 @@ def _data_quality_notes(commute: dict, alerts: dict) -> list[str]:
     return notes
 
 
-def _build_core_message(commute: dict, alerts: dict) -> tuple[str, str, str, list[str]]:
-    # CRITICAL SERVICE ALERTS (WITH DETAILED LIVE REASON), plus the train to take
-    if alerts.get("has_critical_alerts"):
-        alert_lines = [alert_summary(a) for a in alerts["critical_alerts"]]
-        alert_lines.append(f"Your train: {_trip_summary(commute)}")
-        return (
-            "SEPTA service alert",
-            "\n\n".join(alert_lines),
-            "urgent",
-            ["rotating_light"],
-        )
+# Each rule below looks at the trip and the alerts and returns the push
+# (title, message, priority, tags), or None when it doesn't apply.
+# _build_core_message tries them in PUSH_RULES order, most serious first, and
+# sends the first that applies.
 
-    if commute.get("is_cancelled") or commute.get("connection_cancelled"):
-        if commute.get("is_cancelled"):
-            what = f"Train {commute.get('origin_train')} is CANCELLED today."
-        else:
-            what = (f"Connecting train {commute.get('connection_train')} at "
-                    f"{commute.get('connection_station')} is CANCELLED today.")
-        backup = commute.get("backup_train_departure")
-        next_step = (f"The next train from your station leaves at {backup}." if backup
-                     else "Check SEPTA for the next train.")
-        return ("TRAIN CANCELLED", f"{what} {next_step}", "urgent", ["x"])
+def _critical_alert_push(commute: dict, alerts: dict):
+    """A critical SEPTA alert on the rider's lines (with SEPTA's reason), plus
+    the train to take."""
+    if not alerts.get("has_critical_alerts"):
+        return None
+    alert_lines = [alert_summary(a) for a in alerts["critical_alerts"]]
+    alert_lines.append(f"Your train: {_trip_summary(commute)}")
+    return (
+        "SEPTA service alert",
+        "\n\n".join(alert_lines),
+        "urgent",
+        ["rotating_light"],
+    )
 
-    if commute.get("planned_connection_cancelled"):
-        return (
-            "Connection cancelled",
-            f"Your usual connection, train {commute.get('planned_connection_train')} at "
-            f"{commute.get('connection_station')}, is CANCELLED. Take train {commute.get('origin_train')} "
-            f"at {commute.get('origin_actual_departure_time')}, then train {commute.get('connection_train')} "
-            f"at {commute.get('connection_actual_departure_time')}, arriving {commute.get('actual_arrival_time')} "
-            f"(planned {commute.get('planned_arrival_time')}).",
-            "urgent",
-            ["x"],
-        )
 
-    # STALL DETECTOR ALERT
-    if commute.get("is_stalled") or commute.get("connection_is_stalled"):
-        stalled_train = commute.get('origin_train') if commute.get("is_stalled") else commute.get('connection_train')
-        stalled_stop = commute.get('origin_current_stop') if commute.get("is_stalled") else commute.get('connection_current_stop')
-        stalled_min = commute.get('stall_minutes') if commute.get("is_stalled") else commute.get('connection_stall_minutes')
-        return (
-            "Train Stalled on Track",
-            f"Train {stalled_train} has been stopped at {stalled_stop} for ~{stalled_min} min. "
-            f"Expect heavier delays than reported by SEPTA.",
-            "high",
-            ["warning"],
-        )
+def _cancelled_push(commute: dict, alerts: dict):
+    """The rider's train or the connecting train is cancelled."""
+    if not (commute.get("is_cancelled") or commute.get("connection_cancelled")):
+        return None
+    if commute.get("is_cancelled"):
+        what = f"Train {commute.get('origin_train')} is CANCELLED today."
+    else:
+        what = (f"Connecting train {commute.get('connection_train')} at "
+                f"{commute.get('connection_station')} is CANCELLED today.")
+    backup = commute.get("backup_train_departure")
+    next_step = (f"The next train from your station leaves at {backup}." if backup
+                 else "Check SEPTA for the next train.")
+    return ("TRAIN CANCELLED", f"{what} {next_step}", "urgent", ["x"])
 
-    # SEPTA sent delay text we can't read as minutes; don't guess "on time".
-    if commute.get("origin_delay_unknown") or commute.get("connection_delay_unknown"):
-        if commute.get("origin_delay_unknown"):
-            train, status = commute.get("origin_train"), commute.get("origin_delay_text")
-        else:
-            train, status = commute.get("connection_train"), commute.get("connection_delay_text")
-        return (
-            "Train status unclear",
-            f"SEPTA lists train {train} as \"{status}\" instead of a delay estimate. "
-            f"Check SEPTA before heading out.",
-            "high",
-            ["warning"],
-        )
 
-    if commute.get("missed_connection"):
-        return (
-            "Missed Connection Alert",
-            f"Train {commute.get('origin_train')} reaches {commute.get('connection_station')} too late "
-            f"for the planned connection. Next connection is train {commute.get('connection_train')} at "
-            f"{commute.get('connection_actual_departure_time')}, arriving {commute.get('actual_arrival_time')} "
-            f"(planned {commute.get('planned_arrival_time')}).",
-            "urgent",
-            ["warning"],
-        )
+def _planned_connection_cancelled_push(commute: dict, alerts: dict):
+    """The usual connection is cancelled; the trip already uses the next one."""
+    if not commute.get("planned_connection_cancelled"):
+        return None
+    return (
+        "Connection cancelled",
+        f"Your usual connection, train {commute.get('planned_connection_train')} at "
+        f"{commute.get('connection_station')}, is CANCELLED. Take train {commute.get('origin_train')} "
+        f"at {commute.get('origin_actual_departure_time')}, then train {commute.get('connection_train')} "
+        f"at {commute.get('connection_actual_departure_time')}, arriving {commute.get('actual_arrival_time')} "
+        f"(planned {commute.get('planned_arrival_time')}).",
+        "urgent",
+        ["x"],
+    )
 
-    conn_track = commute.get('connection_track')
-    track_info = f" (Track {conn_track})" if conn_track and conn_track != "TBD" else ""
 
-    if commute.get("at_risk"):
-        buffer = round(commute.get("transfer_buffer_minutes", 0))
-        station = commute.get("connection_station", "the transfer point")
-        if buffer < 0:
-            squeeze = (f"It reaches {station} about {-buffer} min after connecting train "
-                       f"{commute.get('connection_train')}{track_info} is due to leave "
-                       f"({commute.get('connection_actual_departure_time')}). You may still make it, "
-                       f"but it's tight.")
-        else:
-            squeeze = f"Only ~{buffer} min to make your connection at {station}{track_info}."
-        return (
-            "Tight connection today",
-            f"Train {commute.get('origin_train')} departs {commute.get('origin_actual_departure_time')}"
-            f"{_late_suffix(commute.get('origin_delay_minutes', 0))}. {squeeze}",
-            "high",
-            ["warning"],
-        )
+def _stalled_push(commute: dict, alerts: dict):
+    """TrainView shows one of the trains stopped in the same place for a while."""
+    if commute.get("is_stalled"):
+        train, stop, minutes = (commute.get("origin_train"), commute.get("origin_current_stop"),
+                                commute.get("stall_minutes"))
+    elif commute.get("connection_is_stalled"):
+        train, stop, minutes = (commute.get("connection_train"), commute.get("connection_current_stop"),
+                                commute.get("connection_stall_minutes"))
+    else:
+        return None
+    return (
+        "Train Stalled on Track",
+        f"Train {train} has been stopped at {stop} for ~{minutes} min. "
+        f"Expect heavier delays than reported by SEPTA.",
+        "high",
+        ["warning"],
+    )
 
-    if commute.get("connection_delay_minutes", 0) >= SIGNIFICANT_DELAY_MINUTES:
-        return (
-            "Connecting Train Delayed",
-            f"Train {commute.get('connection_train')}{track_info} at {commute.get('connection_station')} is running "
-            f"{commute.get('connection_delay_minutes')} min late. Expected arrival: {commute.get('actual_arrival_time')}. "
-            f"Wait in the office if you prefer.",
-            "default",
-            ["hourglass"],
-        )
 
-    if commute.get("delayed"):
-        return (
-            "Running behind today",
-            f"Train {commute.get('origin_train')} departs {commute.get('origin_actual_departure_time')}, "
-            f"running {commute.get('total_delay_minutes', 0)} min behind overall. "
-            f"Expected arrival: {commute.get('actual_arrival_time')} (scheduled {commute.get('arrival_time')}). "
-            f"Might be worth waiting it out if you're comfortable where you are.",
-            "default",
-            ["yellow_circle"],
-        )
+def _delay_unknown_push(commute: dict, alerts: dict):
+    """SEPTA sent delay text we can't read as minutes; don't guess "on time"."""
+    if commute.get("origin_delay_unknown"):
+        train, status = commute.get("origin_train"), commute.get("origin_delay_text")
+    elif commute.get("connection_delay_unknown"):
+        train, status = commute.get("connection_train"), commute.get("connection_delay_text")
+    else:
+        return None
+    return (
+        "Train status unclear",
+        f"SEPTA lists train {train} as \"{status}\" instead of a delay estimate. "
+        f"Check SEPTA before heading out.",
+        "high",
+        ["warning"],
+    )
 
-    orig_track = commute.get('origin_track')
+
+def _missed_connection_push(commute: dict, alerts: dict):
+    """The first train gets to the transfer station after the planned connection leaves."""
+    if not commute.get("missed_connection"):
+        return None
+    return (
+        "Missed Connection Alert",
+        f"Train {commute.get('origin_train')} reaches {commute.get('connection_station')} too late "
+        f"for the planned connection. Next connection is train {commute.get('connection_train')} at "
+        f"{commute.get('connection_actual_departure_time')}, arriving {commute.get('actual_arrival_time')} "
+        f"(planned {commute.get('planned_arrival_time')}).",
+        "urgent",
+        ["warning"],
+    )
+
+
+def _connection_track(commute: dict) -> str:
+    """" (Track 3)" for the connecting train, or "" while SEPTA hasn't set one."""
+    track = commute.get("connection_track")
+    return f" (Track {track})" if track and track != "TBD" else ""
+
+
+def _tight_connection_push(commute: dict, alerts: dict):
+    """Little or no time to make the connection."""
+    if not commute.get("at_risk"):
+        return None
+    buffer = round(commute.get("transfer_buffer_minutes", 0))
+    station = commute.get("connection_station", "the transfer point")
+    track_info = _connection_track(commute)
+    if buffer < 0:
+        squeeze = (f"It reaches {station} about {-buffer} min after connecting train "
+                   f"{commute.get('connection_train')}{track_info} is due to leave "
+                   f"({commute.get('connection_actual_departure_time')}). You may still make it, "
+                   f"but it's tight.")
+    else:
+        squeeze = f"Only ~{buffer} min to make your connection at {station}{track_info}."
+    return (
+        "Tight connection today",
+        f"Train {commute.get('origin_train')} departs {commute.get('origin_actual_departure_time')}"
+        f"{_late_suffix(commute.get('origin_delay_minutes', 0))}. {squeeze}",
+        "high",
+        ["warning"],
+    )
+
+
+def _connection_delayed_push(commute: dict, alerts: dict):
+    """The connecting train is running well behind."""
+    if commute.get("connection_delay_minutes", 0) < SIGNIFICANT_DELAY_MINUTES:
+        return None
+    return (
+        "Connecting Train Delayed",
+        f"Train {commute.get('connection_train')}{_connection_track(commute)} at "
+        f"{commute.get('connection_station')} is running "
+        f"{commute.get('connection_delay_minutes')} min late. Expected arrival: {commute.get('actual_arrival_time')}. "
+        f"Wait in the office if you prefer.",
+        "default",
+        ["hourglass"],
+    )
+
+
+def _running_behind_push(commute: dict, alerts: dict):
+    """The whole trip is running behind (commute.py's `delayed` flag)."""
+    if not commute.get("delayed"):
+        return None
+    return (
+        "Running behind today",
+        f"Train {commute.get('origin_train')} departs {commute.get('origin_actual_departure_time')}, "
+        f"running {commute.get('total_delay_minutes', 0)} min behind overall. "
+        f"Expected arrival: {commute.get('actual_arrival_time')} (scheduled {commute.get('arrival_time')}). "
+        f"Might be worth waiting it out if you're comfortable where you are.",
+        "default",
+        ["yellow_circle"],
+    )
+
+
+def _ordinary_push(commute: dict, alerts: dict):
+    """Nothing serious: on time, late but still connecting, or a minor delay.
+    Always applies, so it comes last."""
+    orig_track = commute.get("origin_track")
     track_str = f" · Track {orig_track}" if orig_track and orig_track != "TBD" else ""
     origin_delay = commute.get("origin_delay_minutes", 0)
     total_delay = commute.get("total_delay_minutes", 0)
@@ -309,6 +358,30 @@ def _build_core_message(commute: dict, alerts: dict) -> tuple[str, str, str, lis
         "default",
         ["yellow_circle"],
     )
+
+
+# Most serious first; the first rule that applies writes the push.
+PUSH_RULES = (
+    _critical_alert_push,
+    _cancelled_push,
+    _planned_connection_cancelled_push,
+    _stalled_push,
+    _delay_unknown_push,
+    _missed_connection_push,
+    _tight_connection_push,
+    _connection_delayed_push,
+    _running_behind_push,
+    _ordinary_push,
+)
+
+
+def _build_core_message(commute: dict, alerts: dict) -> tuple[str, str, str, list[str]]:
+    """The push for this trip: the first of PUSH_RULES that applies."""
+    for rule in PUSH_RULES:
+        push = rule(commute, alerts)
+        if push:
+            return push
+    raise AssertionError("_ordinary_push always applies")
 
 
 def build_afternoon_message(commute: dict, alerts: dict) -> tuple[str, str, str, list[str]]:
@@ -417,7 +490,7 @@ def run_afternoon_check():
             note = _weather_note()
             if note:
                 message = f"{message}\n\n{note}"
-    except Exception:
+    except Exception:  # top of a scheduled job: whatever broke, the rider still gets a push
         log.exception("Afternoon commute check crashed")
         title, message, priority, tags = CHECK_FAILED_MESSAGE
 
@@ -444,7 +517,7 @@ def run_departure_check():
             note = _weather_note()
             if note:
                 message = f"{message}\n\n{note}"
-    except Exception:
+    except Exception:  # top of a scheduled job: whatever broke, the rider still gets a push
         log.exception("Departure commute check crashed")
         title, message, priority, tags = CHECK_FAILED_MESSAGE
 
@@ -489,7 +562,7 @@ def run_follow_up_check():
             commute, alerts = _check_return_commute()
         if "error" in commute:
             raise RuntimeError(commute["error"])
-    except Exception as e:
+    except Exception as e:  # top of a scheduled job: count the failure, try again in 5 min
         log.warning("Follow-up commute check failed: %s", e)
         state["failures"] += 1
         if (state["failures"] >= FOLLOW_UP_FAILURES_BEFORE_NOTICE

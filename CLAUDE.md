@@ -47,7 +47,7 @@ TrainView positions add stall detection and a live delay (`_fetch_live_train_met
 
 **Threads and health.** Home Assistant's polls, location posts and the scheduler's worker share the module caches in `commute.py`; every change to them and every loop over them holds `_cache_lock`. `GET /` (the Docker healthcheck) answers 503 when the afternoon job is no longer scheduled (`scheduler.health`). `POST /api/test_notification` queues the push with `run_soon` rather than running it on the request thread. Logging is set up once in `main.py`; APScheduler is held to warnings to keep disk writes down.
 
-**Push message priority (`afternoon_check._build_core_message`)**: critical alert > cancelled > planned connection cancelled (rider rerouted onto a later one) > stalled > unclear delay text > missed connection > tight connection > connecting train delayed > overall delay > minor delay / looks good. `main.get_dashboard` computes `overall_status` with a similar order for the dashboard.
+**Push message priority (`afternoon_check.PUSH_RULES`, one function per push, tried in order by `_build_core_message`)**: critical alert > cancelled > planned connection cancelled (rider rerouted onto a later one) > stalled > unclear delay text > missed connection > tight connection > connecting train delayed > overall delay > minor delay / looks good. `main.get_dashboard` computes `overall_status` with a similar order for the dashboard.
 
 ## Tests
 
