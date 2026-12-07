@@ -73,6 +73,21 @@ Your stations, walk times, target train home, push time and forecast
 location are environment variables; see [.env.example](.env.example). Delay
 thresholds and commute windows are in [app/config.py](app/config.py).
 
+### State and restarts
+
+The service keeps its state in memory on purpose: the rider's GPS fix is
+never written to disk, and nothing else is worth the extra disk writes on a
+small home server. A restart forgets the trip in progress:
+
+- which train the rider is on (it takes two new GPS fixes to find it again);
+- the follow-up pushes for a trip already under way, which stop for the day;
+- whether "Left work" was already sent today. If the service restarts after
+  the rider left, the next location post reads as a new departure and that
+  push goes out again.
+
+Restarts only come from rebuilds, so these are accepted rather than solved
+with a state file.
+
 ## Tests
 
 ```bash
