@@ -15,7 +15,7 @@ from app.config import (
 )
 from app.time_utils import (
     parse_time, parse_delay_minutes, format_time_no_leading_zero, anchor_to_today,
-    is_cancelled_delay, is_delay_unknown, DELAY_PLACEHOLDER_MINUTES,
+    is_cancelled_delay, is_delay_unknown, minutes_between, DELAY_PLACEHOLDER_MINUTES,
 )
 
 log = logging.getLogger(__name__)
@@ -384,14 +384,14 @@ def _build_transfer_trip(
 
     scheduled_departure = parse_time(chosen["term_depart_time"])
     actual_departure = scheduled_departure + timedelta(minutes=connection_delay)
-    transfer_buffer = (actual_departure - actual_arrival).total_seconds() / 60
+    transfer_buffer = minutes_between(actual_departure, actual_arrival)
 
     scheduled_final_arrival = parse_time(chosen["term_arrival_time"])
     actual_final_arrival = scheduled_final_arrival + timedelta(minutes=connection_delay)
 
     baseline_arrival = planned_arrival or scheduled_final_arrival
     total_delay_minutes = max(
-        0, round((actual_final_arrival - baseline_arrival).total_seconds() / 60)
+        0, round(minutes_between(actual_final_arrival, baseline_arrival))
     )
 
     conn_meta = _fetch_live_train_metadata(chosen.get("term_train", ""))
@@ -453,7 +453,7 @@ def _first_catchable_leg2(
             if is_cancelled_delay(leg2.get("orig_delay")):
                 continue
             departure += timedelta(minutes=parse_delay_minutes(leg2.get("orig_delay", "On time")))
-        buffer_min = (departure - arrival).total_seconds() / 60
+        buffer_min = minutes_between(departure, arrival)
         if buffer_min >= MISSED_CONNECTION_BUFFER_MINUTES:
             return leg2, buffer_min
     return None, None
@@ -480,7 +480,7 @@ def _plan_connection(leg1: dict, leg2_results: list) -> dict | None:
     final_arrival = parse_time(leg2["orig_arrival_time"]) + timedelta(minutes=_delay_of(leg2))
     planned_arrival = parse_time((planned_leg2 or leg2)["orig_arrival_time"])
     on_later_train = planned_leg2 is not None and (
-        parse_time(leg2["orig_departure_time"]) > parse_time(planned_leg2["orig_departure_time"])
+        minutes_between(parse_time(leg2["orig_departure_time"]), parse_time(planned_leg2["orig_departure_time"])) > 0
     )
     # The on-schedule connection is cancelled, so the rider takes `leg2`
     # instead. Reported as a cancellation, not a missed connection.
@@ -492,7 +492,7 @@ def _plan_connection(leg1: dict, leg2_results: list) -> dict | None:
         "buffer_minutes": buffer_min,
         "planned_arrival": planned_arrival,
         "actual_arrival": final_arrival,
-        "total_delay_minutes": max(0, round((final_arrival - planned_arrival).total_seconds() / 60)),
+        "total_delay_minutes": max(0, round(minutes_between(final_arrival, planned_arrival))),
         # Delays pushed the rider onto a later train than the on-schedule plan.
         "missed_connection": on_later_train and not planned_cancelled,
         "planned_connection_cancelled": planned_cancelled,
@@ -585,7 +585,7 @@ def _transfer_itineraries(leg1_results: list, chosen_leg1: dict, leg2_results: l
 
 def _pick_closest_to_target(results: list, target_time_str: str) -> dict:
     target = parse_time(target_time_str)
-    return min(results, key=lambda r: abs((parse_time(r["orig_departure_time"]) - target).total_seconds()))
+    return min(results, key=lambda r: abs(minutes_between(parse_time(r["orig_departure_time"]), target)))
 
 
 def _is_reachable(row: dict, walk_time: int) -> bool:
