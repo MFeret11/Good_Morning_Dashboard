@@ -46,6 +46,8 @@ Built to be polled by Home Assistant for a wall-mounted dashboard.
 | `GET /api/commute_return` | Work to home |
 | `GET /api/commute` | Any origin/destination (query params) |
 | `GET /api/trip_home?origin=...&walk=...` | From any station to home, on demand (`walk`: minutes to reach it, optional) |
+| `POST /api/trip/location` | Rider's position for the trip tracker (from Home Assistant) |
+| `GET /api/trip` | Stage of the trip under way, if any |
 | `GET /api/alerts` | Filtered SEPTA alerts |
 | `GET /api/weather` | Commute weather |
 | `POST /api/test_notification` | Queue the afternoon check now |
@@ -72,6 +74,14 @@ uvicorn app.main:app --port 8000
 Your stations, walk times, target train home, push time and forecast
 location are environment variables; see [.env.example](.env.example). Delay
 thresholds and commute windows are in [app/config.py](app/config.py).
+
+### Trip tracker (being tested)
+
+`app/trip.py` follows one trip from door to door: heading to the station,
+waiting, first train, changing, second train, arrived. Each stage is
+"confirmed" by GPS or "assumed" from the timetable, since the Center City
+stations are underground. For now it only logs its stages, to be compared with
+real commutes; the cards and pushes don't use it yet.
 
 ### State and restarts
 

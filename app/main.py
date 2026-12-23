@@ -20,6 +20,7 @@ from app.weather import get_weather
 from app.scheduler import start_scheduler, run_soon, health as scheduler_health
 from app.time_utils import parse_time
 from app.afternoon_check import run_afternoon_check, run_departure_check
+from app import trip
 
 # One log format for the app's own modules (uvicorn keeps its own handlers).
 # APScheduler logs every job run at INFO; on an SSD-booted Pi that is just
@@ -181,6 +182,32 @@ def post_location(fix: RiderFix):
     if just_left_work:
         run_soon(run_departure_check)
     return {"status": "ok"}
+
+
+class TripFix(BaseModel):
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    accuracy: Optional[float] = Field(default=None, ge=0)
+    last_seen: Optional[datetime] = None
+    zone: Optional[str] = None
+    at_station: bool = False               # beside the station near work
+
+
+@app.post("/api/trip/location")
+def post_trip_location(fix: TripFix):
+    """The rider's position for the trip tracker (app/trip.py), which only logs
+    stages for now. Kept in memory; nothing echoes it back."""
+    now = datetime.now()
+    seen = datetime.fromtimestamp(fix.last_seen.timestamp()) if fix.last_seen else now
+    trip.tracker.post(trip.Fix(fix.latitude, fix.longitude, fix.accuracy, min(seen, now),
+                               trip.place_of(fix.zone), fix.at_station))
+    return {"status": "ok"}
+
+
+@app.get("/api/trip")
+def get_trip():
+    """The stage of the trip under way, if any."""
+    return trip.status()
 
 
 @app.get("/api/dashboard")

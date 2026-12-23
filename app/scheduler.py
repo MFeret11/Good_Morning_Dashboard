@@ -10,6 +10,7 @@ from app.config import (
     NOTIFY_HOUR, NOTIFY_MINUTE, AFTERNOON_END, HEADING_HOME_START, HEADING_HOME_END, COMMUTE_DAYS_CRON,
 )
 from app.afternoon_check import run_afternoon_check, run_follow_up_check
+from app.trip import run_trip_tick
 
 log = logging.getLogger(__name__)
 
@@ -17,8 +18,9 @@ FOLLOW_UP_EVERY_MINUTES = 5
 AFTERNOON_JOB_ID = "afternoon_commute_check"
 
 # One worker thread, so the afternoon push and a follow-up never run at the
-# same time and race on the follow-up state.
-scheduler = BackgroundScheduler(executors={"default": ThreadPoolExecutor(1)})
+# same time and race on the follow-up state. The trip tracker has a thread of its
+# own, so its SEPTA lookups can't hold up a push.
+scheduler = BackgroundScheduler(executors={"default": ThreadPoolExecutor(1), "trip": ThreadPoolExecutor(1)})
 
 
 def start_scheduler():
@@ -46,6 +48,16 @@ def start_scheduler():
         id="afternoon_follow_up_check",
         replace_existing=True,
         misfire_grace_time=60,
+        coalesce=True,
+    )
+    # Moves the trip along (app/trip.py). Does nothing without a trip under way.
+    scheduler.add_job(
+        run_trip_tick,
+        trigger=CronTrigger(minute="*"),
+        id="trip_tick",
+        executor="trip",
+        replace_existing=True,
+        misfire_grace_time=30,
         coalesce=True,
     )
     scheduler.start()

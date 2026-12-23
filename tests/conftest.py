@@ -15,6 +15,7 @@ os.environ.update({
     "DEPARTURE_PUSH_FROM": "2:00PM",
     "COMMUTE_DAYS": "mon,tue,wed,thu,fri",
     "HOLIDAYS": "new_years_day,memorial_day,independence_day,labor_day,thanksgiving,christmas",
+    "WORK_PLACE": "At work",
     "RELEVANT_LINES": "Lansdale/Doylestown,Paoli/Thorndale",
     "WEATHER_LAT": "39.9526",
     "WEATHER_LON": "-75.1652",
@@ -27,6 +28,7 @@ import app.afternoon_check  # noqa: E402
 import app.alerts  # noqa: E402
 import app.commute  # noqa: E402
 import app.rider  # noqa: E402
+import app.trip  # noqa: E402
 import app.weather  # noqa: E402
 
 
@@ -41,6 +43,7 @@ def reset_module_caches():
     app.commute._TRAINVIEW_CACHE = ([], 0.0)
     app.commute._SEEN_ROWS.clear()
     app.rider.reset()
+    app.trip.tracker.reset()
     app.weather._WEATHER_CACHE.clear()
     app.afternoon_check._follow_up.clear()
     yield

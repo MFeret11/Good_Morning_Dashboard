@@ -89,6 +89,9 @@ TRANSFER_FALLBACK_STATIONS = [
     if station.strip()
 ]
 
+# What Home Assistant calls the rider's workplace in its location posts.
+WORK_PLACE = _env("WORK_PLACE", "At work")
+
 # --- Walk times (minutes) to each station, keyed by origin station ---
 WALK_TIMES = _env_walk_times("WALK_TIMES", "Glenside:5,Suburban Station:5,Jefferson Station:3")
 DEFAULT_WALK_TIME_MINUTES = 5
