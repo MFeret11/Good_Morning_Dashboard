@@ -9,7 +9,7 @@ from apscheduler.triggers.cron import CronTrigger
 from app.config import (
     NOTIFY_HOUR, NOTIFY_MINUTE, AFTERNOON_END, HEADING_HOME_START, HEADING_HOME_END, COMMUTE_DAYS_CRON,
 )
-from app.afternoon_check import run_afternoon_check, run_follow_up_check
+from app.afternoon_check import run_afternoon_check, run_departure_check, run_follow_up_check
 from app.trip import run_trip_tick
 
 log = logging.getLogger(__name__)
@@ -21,6 +21,12 @@ AFTERNOON_JOB_ID = "afternoon_commute_check"
 # same time and race on the follow-up state. The trip tracker has a thread of its
 # own, so its SEPTA lookups can't hold up a push.
 scheduler = BackgroundScheduler(executors={"default": ThreadPoolExecutor(1), "trip": ThreadPoolExecutor(1)})
+
+
+def trip_tick():
+    """Leaving work starts the trip home, and that sends the "Left work" push."""
+    if run_trip_tick() == "to_home":
+        run_soon(run_departure_check)
 
 
 def start_scheduler():
@@ -52,7 +58,7 @@ def start_scheduler():
     )
     # Moves the trip along (app/trip.py). Does nothing without a trip under way.
     scheduler.add_job(
-        run_trip_tick,
+        trip_tick,
         trigger=CronTrigger(minute="*"),
         id="trip_tick",
         executor="trip",

@@ -19,7 +19,7 @@ from app.alerts import get_alerts, alert_summary, no_alerts
 from app.weather import get_weather
 from app.scheduler import start_scheduler, run_soon, health as scheduler_health
 from app.time_utils import parse_time
-from app.afternoon_check import run_afternoon_check, run_departure_check
+from app.afternoon_check import run_afternoon_check
 from app import trip
 
 # One log format for the app's own modules (uvicorn keeps its own handlers).
@@ -171,16 +171,14 @@ class RiderFix(BaseModel):
 def post_location(fix: RiderFix):
     """Home Assistant posts the rider's GPS fix here. It is kept in memory
     only, to work out which train the rider is on; nothing echoes it back.
-    The first post saying the rider has left work sends the "Left work" push."""
-    just_left_work = rider.update_fix(
+    Used when no trip is being tracked (app/trip.py has its own feed)."""
+    rider.update_fix(
         fix.latitude, fix.longitude, fix.accuracy,
         # A phone clock ahead of ours would keep the fix "fresh" for too long.
         seen_at=min(fix.last_seen.timestamp(), time.time()) if fix.last_seen else None,
         zone=fix.zone,
         heading_home=fix.heading_home,
     )
-    if just_left_work:
-        run_soon(run_departure_check)
     return {"status": "ok"}
 
 
@@ -195,8 +193,7 @@ class TripFix(BaseModel):
 
 @app.post("/api/trip/location")
 def post_trip_location(fix: TripFix):
-    """The rider's position for the trip tracker (app/trip.py), which only logs
-    stages for now. Kept in memory; nothing echoes it back."""
+    """The rider's position for the trip tracker (app/trip.py). Kept in memory; nothing echoes it back."""
     now = datetime.now()
     seen = datetime.fromtimestamp(fix.last_seen.timestamp()) if fix.last_seen else now
     trip.tracker.post(trip.Fix(fix.latitude, fix.longitude, fix.accuracy, min(seen, now),
@@ -225,8 +222,17 @@ def get_dashboard(
     # just left, so the morning trip stays with it rather than the next one.
     away = bool(who and who["away"])
 
+    # A trip under way decides what to show, whatever the hour.
+    live = trip.current() if not (origin and destination) else None
+    if live:
+        window = "morning" if live["direction"] == "to_work" else "afternoon"
+        heading_home = live["direction"] == "to_home"
+    following = bool(live and live["plan"])
+
     if origin and destination:
         commute = get_commute(origin, destination, target_time=target_time)
+    elif following:
+        commute = live["plan"]
     elif window == "morning":
         commute = get_commute(DEFAULT_HOME_STATION, DEFAULT_WORK_STATION, keep_departed=away)
     elif window == "afternoon":
@@ -247,11 +253,13 @@ def get_dashboard(
     # Moving at train speed with no located train alongside: if exactly one of
     # today's listed trains has no GPS position in TrainView, that is the one.
     untracked = False
-    if who and not on_train and who["riding_untracked"] and window:
+    if following:
+        on_train = live["train"] if live["riding"] else None
+    elif who and not on_train and who["riding_untracked"] and window:
         candidates = untracked_listed_trains()
         if len(candidates) == 1:
             on_train, untracked = candidates[0], True
-    if on_train and "error" not in commute and on_train != commute.get("origin_train") \
+    if not following and on_train and "error" not in commute and on_train != commute.get("origin_train") \
             and (window == "afternoon" or (window == "morning" and untracked)):
         ends = (DEFAULT_WORK_STATION, DEFAULT_HOME_STATION) if window == "afternoon" \
             else (DEFAULT_HOME_STATION, DEFAULT_WORK_STATION)
@@ -298,7 +306,13 @@ def get_dashboard(
     commute_display["service_alerts"] = [alert_summary(a) for a in alerts.get("critical_alerts", [])]
     commute_display["alerts_unavailable"] = bool(alerts.get("alerts_unavailable"))
     commute_display["rider_on_train"] = on_train
-    commute_display["rider_home"] = bool(who and who["home"])
+    # A trip under way isn't over at the first "home": the train may be passing the house.
+    commute_display["rider_home"] = bool(who and who["home"]) and not live
+    commute_display["trip_direction"] = live["direction"] if live else None
+    commute_display["trip_stage"] = live["stage"] if live else None
+    commute_display["trip_stage_text"] = live["text"] if live else None
+    # They made it in this morning, so the morning card can go.
+    commute_display["trip_reached_work"] = trip.arrived_today("to_work", datetime.now())
     # Off on weekends and HOLIDAYS, so Home Assistant can hide the commute cards.
     commute_display["commute_day"] = is_commute_day(datetime.now())
     commute_display["rider_heading_home"] = heading_home

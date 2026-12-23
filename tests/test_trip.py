@@ -44,6 +44,7 @@ def septa(monkeypatch):
     monkeypatch.setattr(trip, "get_commute", fake.commute)
     monkeypatch.setattr(trip, "get_connection_update", lambda *a, **k: {"error": "no live position"})
     monkeypatch.setattr(trip, "get_trip_for_boarded_train", lambda *a: None)
+    monkeypatch.setattr(trip, "_fetch_live_train_metadata", lambda train: {})
     monkeypatch.setattr(trip, "_nearest_train", lambda fix, course=None: fake.beside)
     return fake
 
@@ -218,4 +219,110 @@ def test_endpoints_never_echo_the_position():
     assert app.main.get_trip() == {"trip": None, "last_fix_age_minutes": None}
     with pytest.raises(pydantic.ValidationError):
         app.main.TripFix(latitude=400, longitude=0)
-    assert app.main.rider.current() is None, "the current cards and pushes must not see this feed"
+    assert app.main.rider.current() is None, "the clock-window fallback has its own feed"
+
+
+# --- what the cards and pushes get --------------------------------------------
+
+def show(monkeypatch, tracker):
+    monkeypatch.setattr(trip, "tracker", tracker)
+    monkeypatch.setattr(app.main, "get_alerts", lambda: {"critical_alerts": []})
+    monkeypatch.setattr(app.main, "get_weather", dict)
+    return app.main.get_dashboard()
+
+
+def test_the_card_follows_the_trip_at_any_hour(ride, monkeypatch):
+    leave_work(ride)
+    ride.fix("17:02", "away", at_station=True)
+    shown = show(monkeypatch, ride.t)
+    assert shown["active_window"] == "afternoon" and shown["commute"]["origin_train"] == "100"
+    assert shown["commute"]["trip_stage_text"] == "Waiting for the 5:10PM"
+    assert shown["commute"]["rider_on_train"] is None
+    ride.tick("17:13")
+    commute = show(monkeypatch, ride.t)["commute"]
+    assert commute["trip_stage_text"] == "On train 100 (estimated)"
+    assert commute["rider_on_train"] == "100"
+    ride.tick("17:30")
+    assert show(monkeypatch, ride.t)["commute"]["trip_stage_text"] == "Changing trains at Jefferson Station"\
+        " (estimated)"
+
+
+def test_reaching_work_is_reported(ride, septa, monkeypatch):
+    septa.plans = [plan(leaves="7:10AM", reaches="7:40AM", connects="7:50AM")]
+    ride.fix("6:55", "home")
+    ride.fix("7:00", "away")
+    ride.tick("7:03")
+    ride.fix("7:55", "work")
+    ride.tick("8:00")
+    monkeypatch.setattr(trip, "tracker", ride.t)
+    assert trip.current() is None
+    assert trip.arrived_today("to_work", at("9:00")) and not trip.arrived_today("to_home", at("9:00"))
+
+
+def test_second_train_keeps_the_arrival_they_set_out_with(ride, septa, monkeypatch):
+    septa.plans = [plan(planned_arrival_time="6:15PM", actual_arrival_time="6:15PM")]
+    leave_work(ride)
+    ride.fix("17:02", "away", at_station=True)
+    for clock in ("17:13", "17:30", "17:42"):
+        ride.tick(clock)
+    monkeypatch.setattr(trip, "get_trip_for_boarded_train", lambda train, *a: {
+        "trip_type": "direct", "origin_train": train, "actual_arrival_time": "6:35PM",
+        "planned_arrival_time": "6:30PM", "total_delay_minutes": 5})
+    ride.tick("17:43")
+    ride.tick("17:44")
+    assert ride.t.trip.train == "200" and ride.t.trip.plan["total_delay_minutes"] == 20
+    assert ride.t.trip.plan["planned_arrival_time"] == "6:15PM"
+
+
+def test_an_unseen_trains_climbing_delay_is_not_believed(ride, monkeypatch):
+    leave_work(ride)
+    ride.fix("17:02", "away", at_station=True)
+    ride.tick("17:13")
+    monkeypatch.setattr(trip, "_fetch_live_train_metadata", lambda train: {"position_unknown": True})
+    monkeypatch.setattr(trip, "get_connection_update", lambda *a, **k: pytest.fail("used a made-up delay"))
+    assert ride.tick("17:30") == ("changing", False)
+
+
+def test_leaving_work_starts_the_left_work_push(monkeypatch):
+    import app.scheduler as scheduler
+    queued = []
+    monkeypatch.setattr(scheduler, "run_soon", queued.append)
+    for started in (None, "to_work", "to_home"):
+        monkeypatch.setattr(scheduler, "run_trip_tick", lambda s=started: s)
+        scheduler.trip_tick()
+    assert queued == [scheduler.run_departure_check]
+
+
+@pytest.fixture
+def pushes(monkeypatch):
+    import app.afternoon_check as ac
+    sent, live = [], {"direction": "to_home", "stage": "waiting", "plan": plan(
+        actual_arrival_time="6:15PM", planned_arrival_time="6:15PM", total_delay_minutes=0)}
+    monkeypatch.setattr(trip.tracker, "view", live)
+    monkeypatch.setattr(ac, "_now", lambda: at(live.get("now", "17:00")))
+    monkeypatch.setattr(ac, "get_alerts", dict)
+    monkeypatch.setattr(ac, "get_weather", dict)
+    monkeypatch.setattr(ac, "get_commute", lambda *a, **k: pytest.fail("the trip already has a plan"))
+    monkeypatch.setattr(ac, "send_notification", lambda title, message, **k: sent.append((title, message)) or True)
+    return ac, live, sent
+
+
+def test_pushes_follow_the_trip_to_the_last_train(pushes):
+    ac, live, sent = pushes
+    ac.run_departure_check()
+    ac.run_afternoon_check()
+    ac.run_follow_up_check()
+    assert [t for t, _ in sent] == ["Left work: Commute looks good"], "one push, not two"
+    live.update(stage="second_train", now="17:55")
+    live["plan"] = {**live["plan"], "trip_type": "direct", "actual_arrival_time": "6:30PM",
+                    "total_delay_minutes": 15, "delayed": True}
+    ac.run_follow_up_check()
+    assert sent[1] == ("Update: Running behind today",
+                       "Already on the way, now arriving 6:30PM (planned 6:15PM).")
+
+
+def test_no_scheduled_push_after_an_early_trip_home(pushes):
+    ac, live, sent = pushes
+    trip.tracker.view, trip.tracker.arrived = None, ("to_home", DAY.date())
+    ac.run_afternoon_check()
+    assert sent == []

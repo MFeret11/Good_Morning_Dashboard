@@ -13,7 +13,7 @@ from app.config import (
     HEADING_HOME_END, DEPARTURE_PUSH_FROM, is_commute_day,
 )
 from app.notifications import send_notification
-from app import rider
+from app import rider, trip
 from app.time_utils import parse_time, anchor_to_today
 
 log = logging.getLogger(__name__)
@@ -78,7 +78,7 @@ def _rider_is_home() -> bool:
     there's no trip to push about. Without a fresh fix this is False and the
     pushes go out as usual (a missing push reads as "all good")."""
     who = rider.current()
-    return bool(who and who["home"])
+    return bool(who and who["home"]) or trip.arrived_today("to_home", _now())
 
 
 def _heading_home_today(now: datetime) -> bool:
@@ -86,6 +86,9 @@ def _heading_home_today(now: datetime) -> bool:
 
 
 def _check_return_commute() -> tuple[dict, dict]:
+    live = trip.heading_home()
+    if live and live["plan"]:
+        return live["plan"], get_alerts()
     commute = get_commute(
         DEFAULT_WORK_STATION,
         DEFAULT_HOME_STATION,
@@ -499,11 +502,12 @@ def run_afternoon_check():
 
 
 def run_departure_check():
-    """Home Assistant says the rider just left work: push the next train they
+    """The rider just set off for home (app/trip.py): push the next train they
     can make (what the dashboard shows), and let the follow-ups track it.
-    Commute days only (COMMUTE_DAYS), from DEPARTURE_PUSH_FROM on."""
+    Commute days only (COMMUTE_DAYS). Before DEPARTURE_PUSH_FROM the tracker
+    only counts it as a trip once they reach the station."""
     now = _now()
-    if not is_commute_day(now) or now.time() < DEPARTURE_PUSH_FROM:
+    if not is_commute_day(now) or (now.time() < DEPARTURE_PUSH_FROM and not trip.heading_home()):
         return
     last = _follow_up.get("departure_at")
     if last and now - last < timedelta(minutes=DEPARTURE_REPEAT_MINUTES):
@@ -549,7 +553,15 @@ def run_follow_up_check():
     if things got worse than the last push said."""
     now = _now()
     state = _follow_up
-    if state.get("date") != now.date() or _rider_is_home():
+    if state.get("date") != now.date():
+        return
+    live = trip.heading_home()
+    if live:
+        # The tracker knows their real train and when they are on it.
+        if live["plan"]:
+            _push_if_worse(live["plan"], get_alerts(), now, riding=live["stage"] not in ("heading", "waiting"))
+        return
+    if _rider_is_home():
         return
     riding = now >= state["cutoff"]
     if riding and (state.get("trip") is None or now >= state["ride_cutoff"]):
@@ -584,7 +596,20 @@ def run_follow_up_check():
         state["trip"] = commute
         state["ride_cutoff"] = _ride_cutoff(commute, now)
 
+    _push_if_worse(commute, alerts, now, riding)
+
+
+# Pushes whose usual text is advice for someone who hasn't left yet.
+WAITING_ADVICE_TITLES = {"Running behind today", "Connecting train delayed", "Minor delay today"}
+
+
+def _push_if_worse(commute: dict, alerts: dict, now: datetime, riding: bool) -> None:
+    """Sends an update when this is worse than what the last push said."""
+    state = _follow_up
     title, message, priority, tags = build_afternoon_message(commute, alerts)
+    if riding and title in WAITING_ADVICE_TITLES:
+        planned = commute.get("planned_arrival_time") or commute.get("arrival_time")
+        message = f"Already on the way, now arriving {commute.get('actual_arrival_time')} (planned {planned})."
     severity = SEVERITY.get(title, 2)
     delay = commute.get("total_delay_minutes", 0)
     station = commute.get("connection_station")

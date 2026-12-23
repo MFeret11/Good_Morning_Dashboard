@@ -70,17 +70,14 @@ def _nearest_train(fix: dict, course: float | None = None) -> str | None:
 
 def update_fix(lat: float, lon: float, accuracy: float | None = None,
                seen_at: float | None = None, zone: str | None = None,
-               heading_home: bool | None = None) -> bool:
+               heading_home: bool | None = None) -> None:
     """Stores a new fix and re-evaluates which train the rider is on.
     `seen_at` is when the phone reported it (epoch seconds); `zone` is Home
     Assistant's name for where the rider is ('home', 'not_home', a zone);
     `heading_home` is Home Assistant's "left work and not home yet" (None:
-    not sent, so unknown). Returns True when this fix is the one that says
-    the rider has just left work."""
+    not sent, so unknown)."""
     with _update_lock:
-        was_heading_home = bool((current() or {}).get("heading_home"))
         _apply_fix(lat, lon, accuracy, seen_at, zone, heading_home)
-        return not was_heading_home and bool((current() or {}).get("heading_home"))
 
 
 def _apply_fix(lat: float, lon: float, accuracy: float | None, seen_at: float | None,

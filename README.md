@@ -75,13 +75,15 @@ Your stations, walk times, target train home, push time and forecast
 location are environment variables; see [.env.example](.env.example). Delay
 thresholds and commute windows are in [app/config.py](app/config.py).
 
-### Trip tracker (being tested)
+### Trip tracker
 
-`app/trip.py` follows one trip from door to door: heading to the station,
-waiting, first train, changing, second train, arrived. Each stage is
-"confirmed" by GPS or "assumed" from the timetable, since the Center City
-stations are underground. For now it only logs its stages, to be compared with
-real commutes; the cards and pushes don't use it yet.
+With a GPS feed from Home Assistant, `app/trip.py` follows one trip from door
+to door: heading to the station, waiting, first train, changing, second train,
+arrived. While a trip is under way it decides what the dashboard shows and what
+the pushes say, whatever the hour, and it follows the train the rider is really
+on. Each stage is confirmed by GPS or assumed from the timetable (the Center
+City stations are underground), and the dashboard says which. Without a trip or
+a GPS feed, the service goes by the commute windows.
 
 ### State and restarts
 
@@ -91,9 +93,8 @@ small home server. A restart forgets the trip in progress:
 
 - which train the rider is on (it takes two new GPS fixes to find it again);
 - the follow-up pushes for a trip already under way, which stop for the day;
-- whether "Left work" was already sent today. If the service restarts after
-  the rider left, the next location post reads as a new departure and that
-  push goes out again.
+- the trip under way. The rest of it goes by the commute windows, and no
+  "Left work" push is sent for it.
 
 Restarts only come from rebuilds, so these are accepted rather than solved
 with a state file.

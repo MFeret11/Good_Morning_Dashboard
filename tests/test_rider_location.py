@@ -383,18 +383,6 @@ def test_rider_away_with_an_old_position_still_stays_with_that_train(monkeypatch
     assert _late_morning(monkeypatch)["origin_train"] == "9260"
 
 
-def test_the_first_post_after_leaving_work_sends_the_departure_push(monkeypatch):
-    started = []
-    monkeypatch.setattr(app.main, "run_soon", started.append)
-    post = lambda **kw: app.main.post_location(app.main.RiderFix.model_validate(
-        {"latitude": 40.1, "longitude": -75.2, "zone": "not_home", **kw}))
-    post(zone="At work", heading_home=False)
-    post(heading_home=True)
-    post(heading_home=True)         # still on the way: no second push
-    post()                          # flag not sent: unchanged
-    assert started == [app.main.run_departure_check]
-
-
 def test_fixes_posted_at_the_same_time_are_taken_one_at_a_time(monkeypatch):
     import threading, time as _time
     inside, overlapped = [0], []

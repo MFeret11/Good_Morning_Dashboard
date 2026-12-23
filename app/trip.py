@@ -2,10 +2,11 @@
 
     left -> heading -> waiting -> first_train -> changing -> second_train -> arrived
 
-This runs alongside the current cards and pushes and changes neither: it only
-logs what it saw, so its stages can be compared with real commutes before
-anything relies on them. It has its own feed (POST /api/trip/location) and
-keeps its own state, apart from rider.py.
+While a trip is under way it decides what the cards show (main.get_dashboard)
+and what the pushes say (afternoon_check). Without one, because it's the usual
+hours and nobody has left yet or because GPS is quiet, those fall back to the
+clock windows. It has its own feed (POST /api/trip/location) and keeps its own
+state, apart from rider.py, which only serves that fallback.
 
 Home Assistant's posts are queued, and `tick` (once a minute, scheduler.py)
 works through them and then moves the trip along by the clock. Each stage is
@@ -19,13 +20,16 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from app.commute import _seen_row, distance_m, get_commute, get_connection_update, get_trip_for_boarded_train
+from app.commute import (
+    _fetch_live_train_metadata, _seen_row, distance_m, get_commute, get_connection_update,
+    get_trip_for_boarded_train,
+)
 from app.config import (
     DEFAULT_HOME_STATION, DEFAULT_TRANSFER_STATION, DEFAULT_WALK_TIME_MINUTES, DEFAULT_WORK_STATION,
-    DEPARTURE_PUSH_FROM, TRANSFER_FALLBACK_STATIONS, WALK_TIMES, WORK_PLACE, is_commute_day,
+    DEPARTURE_PUSH_FROM, SIGNIFICANT_DELAY_MINUTES, TRANSFER_FALLBACK_STATIONS, WALK_TIMES, WORK_PLACE, is_commute_day,
 )
 from app.rider import MIN_MOVE_M, RIDING_SPEED_MPS, _bearing, _nearest_train
-from app.time_utils import anchor_to_today, parse_time
+from app.time_utils import anchor_to_today, minutes_between, parse_time
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +68,18 @@ class Trip:
     stages: list = field(default_factory=list)   # (stage, confirmed) as they happened
 
     @property
+    def riding(self) -> bool:
+        return self.stage in ("first_train", "second_train")
+
+    @property
+    def train(self) -> str | None:
+        """The train this stage is about."""
+        plan = self.plan or {}
+        # On the second train the plan becomes that train's own ride.
+        second = self.stage in ("changing", "second_train") and plan.get("trip_type") == "transfer"
+        return plan.get("connection_train" if second else "origin_train")
+
+    @property
     def ends(self) -> tuple[str, str]:
         stations = (DEFAULT_HOME_STATION, DEFAULT_WORK_STATION)
         return stations if self.direction == "to_work" else stations[::-1]
@@ -87,6 +103,19 @@ def _clock(now: datetime, text: str | None, late: int = 0) -> datetime | None:
         return None
 
 
+def stage_text(trip: Trip) -> str:
+    """The stage in plain words, for the cards."""
+    plan = trip.plan or {}
+    text = {
+        "heading": "On the way to the station",
+        "waiting": f"Waiting for the {plan.get('origin_actual_departure_time') or 'train'}",
+        "first_train": f"On train {trip.train}",
+        "changing": f"Changing trains at {plan.get('connection_station')}",
+        "second_train": f"On train {trip.train}",
+    }[trip.stage]
+    return text if trip.confirmed else f"{text} (estimated)"
+
+
 class TripTracker:
     def __init__(self):
         self.inbox: deque[Fix] = deque(maxlen=200)
@@ -95,6 +124,9 @@ class TripTracker:
     def reset(self) -> None:
         self.inbox.clear()
         self.trip: Trip | None = None
+        # What the web and push threads read: replaced whole, never changed in place.
+        self.view: dict | None = None
+        self.arrived: tuple | None = None   # (direction, date) of the last finished trip
         self.place: str | None = None       # last known, "away" included
         self.place_since: datetime | None = None
         self.left_from: str | None = None   # "home" or "work", until a trip starts or they return
@@ -110,16 +142,31 @@ class TripTracker:
         """Called from the web threads; everything else runs in `tick`."""
         self.inbox.append(fix)
 
-    def tick(self, now: datetime) -> None:
+    def tick(self, now: datetime) -> str | None:
+        """Returns the direction of a trip that started in this tick."""
         if not is_commute_day(now):
             self.reset()
-            return
+            return None
+        started = None
         while self.inbox:
             self._take(self.inbox.popleft())
         if self.trip is None:
             self._maybe_start(now)
+            started = self.trip.direction if self.trip else None
         if self.trip is not None:
             self._advance(now)
+        self.view = self._make_view()
+        return started
+
+    def _make_view(self) -> dict | None:
+        trip = self.trip
+        if trip is None:
+            return None
+        return {
+            "direction": trip.direction, "stage": trip.stage, "confirmed": trip.confirmed,
+            "riding": trip.riding, "train": trip.train, "text": stage_text(trip),
+            "plan": dict(trip.plan) if trip.plan else None,
+        }
 
     def _take(self, fix: Fix) -> None:
         previous = self.last_fix
@@ -185,6 +232,7 @@ class TripTracker:
             if now - self.place_since >= STAY_BEFORE_ARRIVED:
                 if self.place == destination_place:
                     self._enter("arrived", True, now)
+                    self.arrived = (trip.direction, now.date())
                     self._finish("arrived", self.place_since)
                 else:
                     self._finish("went back", self.place_since)
@@ -200,6 +248,8 @@ class TripTracker:
             self._on_first_train(now)
         elif trip.stage == "changing":
             self._changing(now)
+        elif trip.stage == "second_train":
+            self._refresh_ride()
 
     def _follow_matched_train(self, now: datetime) -> None:
         trip, train = self.trip, self.train
@@ -268,7 +318,8 @@ class TripTracker:
     def _on_first_train(self, now: datetime) -> None:
         plan = self.trip.plan
         if not plan or plan.get("trip_type") != "transfer":
-            return  # a direct train: the next thing to happen is arriving
+            self._refresh_ride()  # a direct train: the next thing to happen is arriving
+            return
         self._refresh_connection()
         plan = self.trip.plan
         reached = _clock(now, plan.get("origin_arrival_time"), plan.get("origin_delay_minutes") or 0)
@@ -283,8 +334,33 @@ class TripTracker:
         elif leaves and now < leaves:
             self._refresh_connection()
 
+    def _refresh_ride(self) -> None:
+        """On the last train: when it gets in, from its live delay. The planned
+        arrival stays the one from when they set out, so a missed connection
+        still counts as late."""
+        trip, train = self.trip, self.trip.train
+        if not train or not self._has_live_delay(train):
+            return
+        ride = get_trip_for_boarded_train(train, *trip.ends, DEFAULT_TRANSFER_STATION)
+        if not ride or ride.get("trip_type") == "transfer":
+            return
+        planned = (trip.plan or {}).get("planned_arrival_time")
+        if planned:
+            late = max(0, round(minutes_between(parse_time(ride["actual_arrival_time"]), parse_time(planned))))
+            ride = {**ride, "planned_arrival_time": planned, "total_delay_minutes": late,
+                    "delayed": late >= SIGNIFICANT_DELAY_MINUTES}
+        trip.plan = ride
+
+    @staticmethod
+    def _has_live_delay(train: str) -> bool:
+        """TrainView lists a train it can't see as parked at its first stop, with
+        a delay that climbs by the minute. Its last believable delay is kept."""
+        return not _fetch_live_train_metadata(train).get("position_unknown")
+
     def _refresh_connection(self) -> None:
         plan = self.trip.plan
+        if not self._has_live_delay(plan.get("origin_train")):
+            return
         update = get_connection_update(plan, self.trip.ends[1], fallback_late=plan.get("origin_delay_minutes"))
         if "error" not in update:
             self.trip.plan = update
@@ -322,12 +398,29 @@ class TripTracker:
 tracker = TripTracker()
 
 
-def run_trip_tick() -> None:
+def current() -> dict | None:
+    """The trip under way (see _make_view), or None."""
+    return tracker.view
+
+
+def heading_home() -> dict | None:
+    """The trip under way when it's the one home, or None."""
+    view = tracker.view
+    return view if view and view["direction"] == "to_home" else None
+
+
+def arrived_today(direction: str, now: datetime) -> bool:
+    return tracker.arrived == (direction, now.date())
+
+
+def run_trip_tick() -> str | None:
+    """Returns the direction of a trip that just started."""
     try:
-        tracker.tick(datetime.now())
+        return tracker.tick(datetime.now())
     except Exception:  # top of a scheduled job: drop this trip rather than fail every minute
         log.exception("Trip tracking crashed; starting over")
         tracker.reset()
+        return None
 
 
 def status() -> dict:
